@@ -1,6 +1,6 @@
 # Stage 2 implementation plan
 
-**Stages 2.01 and 2.02 complete. Stage 2.03 ready to begin.** This plan extends the repository's [implementation specification](../IMPLEMENTATION_SPEC.md) and [validation specification](../VALIDATION_SPEC.md) with a retrieval sequence and testable interfaces. The [repository audit](repository_audit.md) records reference decisions. The [data access foundation](data_access_foundation.md) documents the production interface and verification results.
+**Stages 2.01–2.03 complete. Stage 2.04 ready to begin.** This plan extends the repository's [implementation specification](../IMPLEMENTATION_SPEC.md) and [validation specification](../VALIDATION_SPEC.md) with a retrieval sequence and testable interfaces. [Repository audit](repository_audit.md) · [Data access foundation](data_access_foundation.md) · [Request and brief retrieval](request_and_brief_retrieval.md)
 
 ## Functionality coverage
 
@@ -29,7 +29,8 @@ Use one Python process and a read-only SQLite evidence layer. Start with explici
 | Proposed path | Responsibility |
 | --- | --- |
 | `code/main.py` | Wire explicit paths and a batch entry point to the runtime when integration begins. Keep request orchestration here. |
-| `code/agent/evidence.py` | Parse requests and brief fields, manage run-owned connections, and retrieve scopes, deliveries, independently ranked reports, limits, comparisons and peer context. Keep source granularity through the arithmetic boundary. Split ingest or SQL when size warrants it. |
+| `code/agent/evidence.py` | Manage run-owned connections and registered source access. Retrieve scopes, deliveries, independently ranked reports, limits, comparisons and peer context in later substeps. Keep source granularity through the arithmetic boundary. |
+| `code/agent/requests.py` | Parse a selected request CSV and the registered campaign briefs. Resolve exact case and campaign identities and retain typed requirements and source locations. |
 | `code/agent/decision.py` | Implement pure metric and guardrail calculations first. Take compatible primitives and explicit policy terms, then produce values, units, status, exact verdict and supporting IDs. Later stages can consume these outputs. |
 | `code/agent/media.py` | Resolve allowlisted asset descriptors and requested playback intervals or image regions. Expose copy, CTA, ordered media references and segment evidence. Stage 5 can add observations against the same descriptors. |
 | `code/agent/` typed contracts | Define small dataclasses alongside the first consumer. Share types across modules only where needed. Include a schema version and explicit fields for source IDs, counts, dates, selection status, errors and trace identity. |
@@ -60,7 +61,7 @@ Stage 5 should receive an exact ad-and-delivery reference, the catalog asset or 
 | Substep | Implementation and work already covered | Gate |
 | --- | --- | --- |
 | 2.02 · Data access foundation | **Complete.** The production module provides a validated dataset root, fixed source identities and a run-scoped reader. The ads database uses `main.ads`. Each attachment uses its table name as its fixed alias. | All eight sources enforced URI `mode=ro` independently of the SQL guards. Path, schema, lifecycle and release-integrity checks passed. [Verification](data_access_foundation.md#verification-results) |
-| 2.03 · Requests and briefs | Adapt the tested CSV/header and brief field extraction. Preserve explicit nullable fields, source-span or field context and registries by campaign ID. | Route 500 scored and 37 sample IDs with one matching brief each. Cover duplicate IDs, malformed dates/budgets, unknown campaign, no optional unit economics and case budget differing from total brief budget. |
+| 2.03 · Requests and briefs | **Complete.** A run-scoped registry loads one selected CSV, resolves campaign identity from the embedded brief ID and preserves typed fields and line provenance. | Independent source reads verified 500 scored and 37 sample requests, 30 registered briefs and 537 exact mappings. Malformed-input, isolation and precedence checks passed. [Verification](request_and_brief_retrieval.md#verification) |
 | 2.04 · Relational evidence | Adapt `VISIBLE` and the independently ranked child join pattern. Keep the peer route separate and parameterize request identity. | Verify 2,110 owned delivery rows and $1,082,927.31 of scoped historical spend in the audited route. Independently check no duplicated spend, foreign case or peer leakage and correct ad ownership. |
 | 2.05 · Temporal and snapshots | Apply `as_of` before ranking deliveries and each report stream. Keep outcome/secondary labels and settlement separately. Expose tie or ambiguity handling. | Same-day included, next-day excluded, later pending or downward revision selected when visible. Limit publication and authorized effectivity vary independently. Reuse Phase 09 temporal fixtures. |
 | 2.06 · Deterministic metrics | Reuse the local pure Decimal formulas with validated inputs. Build compatible pooling, money/count types and explicit rounding. | Reproduce the applicable worked metric values from counts. Check disjoint pooling, missing rows, measured zero, zero denominators and exact reconciliation across prices and spend. |

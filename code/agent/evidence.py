@@ -27,6 +27,12 @@ class EvidenceErrorCode(StrEnum):
     UNSUPPORTED_SQLITE = "unsupported_sqlite"
     CONNECTION_FAILED = "connection_failed"
     QUERY_FAILED = "query_failed"
+    INVALID_REQUEST = "invalid_request"
+    INVALID_BRIEF = "invalid_brief"
+    DUPLICATE_CASE = "duplicate_case"
+    DUPLICATE_CAMPAIGN = "duplicate_campaign"
+    UNKNOWN_CASE = "unknown_case"
+    UNKNOWN_CAMPAIGN = "unknown_campaign"
 
 
 class EvidenceError(Exception):
@@ -108,6 +114,15 @@ class Dataset:
 
     def brief(self, relative_path: str) -> SourceFile:
         return self._asset(relative_path, "campaign_briefs", {".md"})
+
+    def brief_files(self) -> tuple[SourceFile, ...]:
+        relative = PurePosixPath("campaign_briefs")
+        directory = self._resolve(relative, directory=True, fixed=True)
+        try:
+            names = sorted(path.name for path in directory.iterdir() if path.suffix.lower() == ".md")
+        except OSError as error:
+            raise _source_error(error, relative.as_posix()) from error
+        return tuple(self.brief((relative / name).as_posix()) for name in names)
 
     def media(self, relative_path: str) -> SourceFile:
         source = self._asset(relative_path, "media", {".jpg", ".jpeg", ".mp4"})
