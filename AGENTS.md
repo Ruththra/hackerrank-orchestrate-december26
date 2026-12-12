@@ -6,6 +6,17 @@
 2. Put your implementation in `code/`. Check the [input list](problem_statement.md#files-provided) for the files needed for a scored run. Use the examples in the published problem statement for format questions before kickoff.
 3. Keep the participant-facing kickoff inputs under `dataset/` intact. Generate `output.csv` at the repository root by running the solution through its API. If the generated CSV needs a correction, fix the solution and rerun it.
 
+## Development workflow
+
+Build an agent that allocates each client's remaining campaign budget to eligible placements using evidence available at the decision date. Leave unsupported spending unallocated. Use [the repository map](docs/repository-foundation.md) to locate analysis scripts, reports, generated outputs, agent modules, prompts, SQL, tests, and the evaluator.
+
+- Keep orchestration in the entry point and put reusable logic in `code/agent/`. Resolve data and runtime assets through explicit paths, bind SQLite query parameters, and declare dependencies actually needed by the run.
+- Treat `dataset/` as read-only. Open every source SQLite database with URI `mode=ro`, including attached databases. Write derived tables, temporary exports, and caches to local scratch storage outside `dataset/`.
+- Compute counts, rates, costs, allocations, and caps in code. Use integer cents or decimal arithmetic for budget calculations, explicit rounding at output boundaries, and stable sorting and tie-breaks. Aggregate compatible numerators and denominators before calculating rates. Preserve the distinction between measured zero, pending values, and unavailable metrics.
+- Apply `as_of` to publication dates and comparison availability. Match case, scope, delivery, and ad IDs before pooling records. Evaluate the primary metric and secondary limit in the eligible market, audience, and placement. Cite source IDs for material claims and cite the exact creative detail when it affects a decision. For proposed tests, check delivery and reporting timing and price both arms plus fees when specified.
+- Start with the worked samples and focused cases for missing data, cutoff boundaries, eligibility, caps, and budget reconciliation. Verify the CSV header, scored ID coverage, and JSON shape before the full evaluator pass. Review evidence retrieval, reasoning, and the allocation for every scored case.
+- Filter and aggregate records before prompting. Send only evidence needed for the decision and inspect media when a creative detail could affect it. Cache repeatable work with keys that cover the input version and relevant cutoff or scope. Track provider, model, calls, tokens, and estimated cost for the full run.
+
 ## Checks before calling a run complete
 
 - Use `as_of` as the cutoff for historical evidence. Cite the records behind each claim and check the eligible markets, audiences, and channels.

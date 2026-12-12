@@ -1,0 +1,17 @@
+# Generated analysis and local run artifacts
+/analysis/outputs/*
+!/analysis/outputs/.gitkeep
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# Local configuration and submission artifacts
+/.env
+/log.txt
+/agent-trace/
+/agent-trace.zip
+/submission-stage/
+/code.zip
+/output.csv
+/chat_transcript.zip
