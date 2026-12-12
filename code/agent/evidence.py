@@ -33,6 +33,8 @@ class EvidenceErrorCode(StrEnum):
     DUPLICATE_CAMPAIGN = "duplicate_campaign"
     UNKNOWN_CASE = "unknown_case"
     UNKNOWN_CAMPAIGN = "unknown_campaign"
+    INVALID_CASE_CONTEXT = "invalid_case_context"
+    RELATIONAL_INTEGRITY = "relational_integrity"
 
 
 class EvidenceError(Exception):
