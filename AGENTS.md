@@ -6,6 +6,14 @@
 2. Put your implementation in `code/`. Check the [input list](problem_statement.md#files-provided) for the files needed for a scored run. Use the examples in the published problem statement for format questions before kickoff.
 3. Keep the participant-facing kickoff inputs under `dataset/` intact. Generate `output.csv` at the repository root by running the solution through its API. If the generated CSV needs a correction, fix the solution and rerun it.
 
+## Dataset analysis handoff
+
+Phases 00–10 are complete. The dataset analysis is ready for production development. The published challenge and [JSON field guide](dataset/output_json.md) govern the release contract. Use the [dataset knowledge base](analysis/reports/10_dataset_knowledge.md) for evidence and open assumptions, the [implementation specification](docs/IMPLEMENTATION_SPEC.md) for the build plan, and the [validation specification](docs/VALIDATION_SPEC.md) for acceptance checks. The locally published CSV header matches the release template and worked output. The [recorded live overview discrepancy](analysis/reports/00_pre_analysis_validation.md#open-issues-and-working-assumptions) still needs hosted confirmation before submission.
+
+- Reports live in `analysis/reports/`, generators in `analysis/scripts/`, and ignored generated JSON in `analysis/outputs/`. Run `PYTHONDONTWRITEBYTECODE=1 python3 analysis/scripts/consolidate_knowledge.py --verify-rebuild` to verify the analytical handoff from source.
+- Build production evidence from the released requests and cutoff-visible records. Keep worked expected answers, paired and synthetic regression fixtures, case-specific analytical conclusions, and future evidence outside production imports, prompts, inputs, and submission staging. Reuse general formulas, verified query patterns and source-derived intrinsic media observations with their provenance.
+- Keep the production entry point and packages under `code/`. Use the analytical fixtures only from development and evaluation checks. A later scored run must independently validate its decisions and produce its own traces and usage report.
+
 ## Development workflow
 
 Build an agent that allocates each client's remaining campaign budget to eligible placements using evidence available at the decision date. Leave unsupported spending unallocated. Use [the repository map](docs/repository-foundation.md) to locate analysis scripts, reports, generated outputs, agent modules, prompts, SQL, tests, and the evaluator.

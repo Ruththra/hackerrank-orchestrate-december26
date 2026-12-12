@@ -34,7 +34,7 @@ Use the register in [Phase 09](../analysis/reports/09_edge_cases.md#failure-mode
 
 | Suite | Expected use |
 | --- | --- |
-| 37 worked examples | Compare 59 scoped ad/amount allocations, 270 metric rows, 37 balances and 752 citations. Compare checkout format separately from semantics. Permit case_01's array ordering difference unless the case states an order. Check rationale for supported claims and requested details, with wording free to vary. |
+| 37 worked examples | Compare 59 scoped ad/amount allocations, 270 metric rows, 37 balances and 752 citations. Check CSV and JSON formatting separately from decision semantics. Permit case_01's array ordering difference unless the case states an order. Check rationale for supported claims and requested details, with wording free to vary. |
 | 225 scored pairs | Replay both evidence packets and assert the documented difference, such as a newer cap, changed authorization, different assignment or an uncertainty-bound shift. Preserve both case IDs even when text matches. Verify the other 50 cases separately. The pairs supply contrast witnesses rather than full expected scored rows. |
 | Phase 09 executable fixtures | Reuse 147 boundary assertions, 11 release-backed calculations, 54 output/serialization checks and six synthetic SQL checks. Execute before and after changes to corresponding retrieval, arithmetic and serialization code. |
 | New production-specific checks | Bind analytical expectations to production interfaces. Exercise partial failure, provider timeout, malformed schema, mandatory media not available, contradictory notes, explicit test dates and insecure proposed tool effects with deterministic stubs. Record model-dependent behavior separately. |
