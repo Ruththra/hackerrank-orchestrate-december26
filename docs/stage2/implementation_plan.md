@@ -1,10 +1,10 @@
 # Stage 2 implementation plan
 
-**Stage 2.01 complete. Stage 2.02 ready to begin.** This plan extends the repository's [implementation specification](../IMPLEMENTATION_SPEC.md) and [validation specification](../VALIDATION_SPEC.md) with a retrieval sequence and testable interfaces. See the [repository audit](repository_audit.md) for reference decisions and observed checks.
+**Stages 2.01 and 2.02 complete. Stage 2.03 ready to begin.** This plan extends the repository's [implementation specification](../IMPLEMENTATION_SPEC.md) and [validation specification](../VALIDATION_SPEC.md) with a retrieval sequence and testable interfaces. The [repository audit](repository_audit.md) records reference decisions. The [data access foundation](data_access_foundation.md) documents the production interface and verification results.
 
 ## Functionality coverage
 
-Coverage describes executable local capability. **PARTIAL** means Stage 1 exercised the behavior in analysis or fixtures and a production interface remains to be built. **MISSING** means there is no implementation of the required capability.
+The table records the Stage 2.01 baseline. **PARTIAL** means Stage 1 exercised the behavior in analysis or fixtures and a production interface remained to be built at the time of the audit. **MISSING** means there was no implementation of the capability.
 
 | Area | Coverage | Existing evidence and implementation gap |
 | --- | --- | --- |
@@ -59,7 +59,7 @@ Stage 5 should receive an exact ad-and-delivery reference, the catalog asset or 
 
 | Substep | Implementation and work already covered | Gate |
 | --- | --- | --- |
-| 2.02 · Data access foundation | Adapt the verified URI and SQLite attachment pattern. Establish the dataset root, fixed identities and connection lifecycle. Reuse source integrity checks. | Read eight expected tables with URI `mode=ro`. Verify write rejection for main and attached sources, path containment, explicit failures on missing or mismatched inputs and unchanged release hashes. |
+| 2.02 · Data access foundation | **Complete.** The production module provides a validated dataset root, fixed source identities and a run-scoped reader. The ads database uses `main.ads`. Each attachment uses its table name as its fixed alias. | All eight sources enforced URI `mode=ro` independently of the SQL guards. Path, schema, lifecycle and release-integrity checks passed. [Verification](data_access_foundation.md#verification-results) |
 | 2.03 · Requests and briefs | Adapt the tested CSV/header and brief field extraction. Preserve explicit nullable fields, source-span or field context and registries by campaign ID. | Route 500 scored and 37 sample IDs with one matching brief each. Cover duplicate IDs, malformed dates/budgets, unknown campaign, no optional unit economics and case budget differing from total brief budget. |
 | 2.04 · Relational evidence | Adapt `VISIBLE` and the independently ranked child join pattern. Keep the peer route separate and parameterize request identity. | Verify 2,110 owned delivery rows and $1,082,927.31 of scoped historical spend in the audited route. Independently check no duplicated spend, foreign case or peer leakage and correct ad ownership. |
 | 2.05 · Temporal and snapshots | Apply `as_of` before ranking deliveries and each report stream. Keep outcome/secondary labels and settlement separately. Expose tie or ambiguity handling. | Same-day included, next-day excluded, later pending or downward revision selected when visible. Limit publication and authorized effectivity vary independently. Reuse Phase 09 temporal fixtures. |
