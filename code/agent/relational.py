@@ -69,7 +69,7 @@ class SecondaryCandidate:
 
 
 @dataclass(frozen=True)
-class DeliveryEvidence:
+class DeliveryPrimitives:
     database: ClassVar[Database] = Database.DELIVERY_REPORT
     delivery_id: str
     scope_id: str
@@ -80,6 +80,10 @@ class DeliveryEvidence:
     interactions: int | None
     video_starts: int | None
     spend_usd: Decimal
+
+
+@dataclass(frozen=True)
+class DeliveryEvidence(DeliveryPrimitives):
     outcome_candidates: tuple[OutcomeCandidate, ...]
     secondary_candidates: tuple[SecondaryCandidate, ...]
 
