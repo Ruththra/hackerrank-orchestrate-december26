@@ -29,4 +29,4 @@ Offline fixtures intentionally return REVIEW where model, creative, causal, or o
 
 Stage 5's previously verified authorization decisions continue to control spending. Seven feasible separate-market trial designs now use the unique funded control in the requested market. The Cadbury trial's signed readout is December 14, after its December 13 review. The late readout and any unfunded trial leave the rollout balance unchanged. Trace revalidation now handles runs whose later cases have global call ID offsets, while rejecting gaps.
 
-See the [Stage 6 acceptance report](acceptance.md), [coverage matrix](coverage_matrix.md), [Stage 5 acceptance](../stage5/acceptance.md) and [Stage 4 acceptance](../stage4/acceptance.md).
+See the [Stage 6 acceptance report](acceptance.md), [coverage matrix](coverage_matrix.md), [Stage 5 acceptance](../creative-and-experiments/acceptance.md) and [Stage 4 acceptance](../budget-optimization/acceptance.md).

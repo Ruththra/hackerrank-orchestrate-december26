@@ -7,7 +7,7 @@ The [correction record](phase_5_1_corrections.md) supersedes the initial compone
 - `code/agent/multimodal.py`: `GeminiMultimodalClient`, `MediaObservationCache`, `AssetCacheKey`, `CachedObservation`, `MultimodalCallStats`, `to_observations`. Provides genuine Gemini image/video inspection with strict JSON schema output, prompt-injection-resistant framing, `original_timestamp_ms` and `normalized_box` validation, bounded retries, and intrinsic asset-only caching outside `dataset/`.
 - `code/agent/creative.py`: `LocalCreativeService` (implementing `CreativeService`), `analyze_copy`, `summarize_video_segments`, `select_inspection_mode`, `recommend_creatives`, `CreativeRecommendation`, `CreativeBrief`.
 - `code/agent/experiments.py`: `LocalExperimentService` (implementing `ExperimentService`), `evaluate_quote_feasibility`, `FeasibilityCheck`. Reuses `constraint_terms.quotes` and `ExperimentInput` (`RolloutExecution.experiment_input()`) while keeping future experiment costs separate from the current rollout ledger.
-- `docs/stage5/`: `requirements.md`, `reference_audit.md`, `coverage_matrix.md`, `phase_5_1_acceptance.md`.
+- `docs/creative-and-experiments/`: `requirements.md`, `reference_audit.md`, `coverage_matrix.md`, `phase_5_1_acceptance.md`.
 
 ## Verification Evidence
 

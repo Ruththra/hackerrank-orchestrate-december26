@@ -14,7 +14,7 @@ def main():
         raise SystemExit("A generated output.csv and a fresh code.zip destination are required")
     verify(["--dataset-root", "dataset"])
     code = root / "code"
-    readme = root / "docs" / "stage7" / "reproduction.md"
+    readme = root / "docs" / "scored-execution" / "reproduction.md"
     paths = {
         "README.md": readme,
         "requirements.txt": root / "requirements.txt",

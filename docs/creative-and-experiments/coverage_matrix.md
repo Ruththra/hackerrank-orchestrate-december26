@@ -5,8 +5,8 @@ The [correction record](phase_5_1_corrections.md) adds independent checks for th
 | ID | Requirement | Implementation (`code/agent/...`) | Tests (`tests/...`) | Status / Evidence |
 | --- | --- | --- | --- | --- |
 | A | Stage 1–4 audit & interface preservation | `services.py`, `optimizer.py`, `rollout.py` | Existing 151 tests | Passed |
-| B | Official requirement & worked-example analysis | `docs/stage5/requirements.md` | — | Documented |
-| C | Reference repo & license audit | `docs/stage5/reference_audit.md` | — | Verified |
+| B | Official requirement & worked-example analysis | `docs/creative-and-experiments/requirements.md` | — | Documented |
+| C | Reference repo & license audit | `docs/creative-and-experiments/reference_audit.md` | — | Verified |
 | D | Secure local media retrieval & asset ID | `creative.py` (`_verify_local_asset`), `media.py` | `test_multimodal_inspect_caching_security_and_error_recovery` | Passed |
 | E | Advertisement copy analysis | `creative.py` (`analyze_copy`, `CopyAnalysis`) | `test_copy_analysis_and_injection_detection` | Passed |
 | F | Genuine vision-based image analysis | `multimodal.py` (`GeminiMultimodalClient`), `creative.py` (`LocalCreativeService.inspect`) | `test_multimodal_inspect_caching_security_and_error_recovery` + live `case_02` | Passed |

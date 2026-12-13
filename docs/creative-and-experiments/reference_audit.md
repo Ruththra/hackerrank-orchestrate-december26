@@ -1,0 +1,8 @@
+# Stage 5 Reference Repository Audit & License Ledger
+
+| Repository | URL | License & Status | Relevance & Compatibility | Stage 5 Disposition |
+| --- | --- | --- | --- | --- |
+| Pixel | `https://github.com/EnesYilmazcode/Pixel` | **MIT** at pinned commit `ff68ff10b0bb86b2d2e8e712f2a75ca638174679`. [License](https://github.com/EnesYilmazcode/Pixel/blob/ff68ff10b0bb86b2d2e8e712f2a75ca638174679/LICENSE) | `PredictResult` records image dimensions and located observations. [Schema](https://github.com/EnesYilmazcode/Pixel/blob/ff68ff10b0bb86b2d2e8e712f2a75ca638174679/backend/schemas.py) | Conceptual reference. The implementation uses local observation types and adds no external code or dependency. |
+| Paid Media Agent | `https://github.com/langchain-ai/paid-media-agent` | **Apache-2.0** (verified in `docs/budget-optimization/phase_4_1.md` at `7cc391c4`) | Scoped tool/read dispatching (`ReadDispatcher`) and campaign analysis boundaries. | Reused host-owned scope boundary pattern in `code/agent/tools.py`; no external package added. |
+| AgentEvals | `https://github.com/langchain-ai/agentevals` | **MIT** (verified in `docs/budget-optimization/phase_4_1.md` at `946ad15b`) | Trajectory and strict sequence evaluation patterns. | Motivated deterministic trajectory/tool-selection assertions and provenance checks in `tests/`; no external package added. |
+| CLARO | `https://github.com/Hoda834/digital-budget-optimisation-engine` | **MIT** (verified in `docs/budget-optimization/phase_4_1.md` at `9963f26e`) | Explicit optimization input/constraint/slack boundaries (`Module5LPInput`). | Preserved via Stage 4 `BudgetOptimizer` & `ExperimentInput` handoff; no external code added. |

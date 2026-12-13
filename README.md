@@ -35,7 +35,7 @@ The development entry point runs selected cases with Python 3.11 or later. Copy 
 python3 code/main.py --dataset-root "$PWD/dataset" --case-id case_01 --case-id case_03
 ```
 
-The runtime emits JSONL traces with the verified rollout, model-selected evidence, and output-shaped development decisions. Use `--stage3-only` to reproduce the reasoning-only runtime. See [provider settings](./docs/stage3/acceptance.md) and [Stage 4 verification](./docs/stage4/acceptance.md).
+The runtime emits JSONL traces with the verified rollout, model-selected evidence, and output-shaped development decisions. Use `--stage3-only` to reproduce the reasoning-only runtime. See [provider settings](./docs/agent-runtime/acceptance.md) and [Stage 4 verification](./docs/budget-optimization/acceptance.md).
 
 The offline Stage 4 harness compares all 37 worked allocations and verifies the rollout across the 500 scored requests without provider calls. Give it a new trace path outside the release directory.
 
