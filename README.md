@@ -29,13 +29,13 @@ Build your agent and evaluator in `code/`. Use the Python starter files or anoth
 - Generate one campaign plan for each request in `dataset/marketing_requests.csv`. Write the generated file to `output.csv` in the repository root.
 - Run your evaluator on the agent traces for the scored requests and include the results in `code.zip`.
 
-After implementing the Python starter, run it with the command below.
+The current Stage 3 entry point runs development cases with Python 3.11 or later. Set `OPENAI_API_KEY` in the environment to run against OpenAI.
 
 ```bash
-python3 code/main.py
+python3 code/main.py --dataset-root "$PWD/dataset" --case-id case_01 --case-id case_03
 ```
 
-The blank template at [`dataset/output.csv`](./dataset/output.csv) shows the required header. Submit the `output.csv` generated at the repository root.
+Stage 3 emits JSONL traces and output-shaped decisions for development. The [Stage 3 acceptance record](./docs/stage3/acceptance.md) describes the provider settings, verification results, and remaining service dependencies. The blank template at [`dataset/output.csv`](./dataset/output.csv) shows the required submission header.
 
 ---
 
