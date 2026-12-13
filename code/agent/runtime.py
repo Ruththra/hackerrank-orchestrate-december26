@@ -16,6 +16,8 @@ from .provenance import exact_json
 from .requests import CaseContext
 from .rollout import RolloutExecution, execute_rollout, rollout_date
 from .services import OptimizationResult, Optimizer
+from .stage5 import INSPECT, PEER_INSPECT, TRIAL, apply_rollout
+from .evidence import EvidenceError
 from .synthesis import (
     DRAFT_SCHEMA, FIREWORKS_SUMMARY_PATTERN, Decision, Draft, Ledger, Preview, Requirement,
     exclusion_reasons, interpret, materialize, requests_net_media_market_order,
@@ -27,6 +29,7 @@ from .tools import EvidenceTools, ToolName, ToolTrace
 class Completion(StrEnum):
     STAGE3_VALIDATED = "stage3_validated"
     STAGE4_VALIDATED = "stage4_validated"
+    STAGE5_VALIDATED = "stage5_validated"
     FAILED = "failed"
 
 
@@ -41,10 +44,12 @@ class Limits:
     context_bytes: int = 48_000
     preview_bytes: int = 18_000
     duration_seconds: float = 150
+    media_calls: int = 2
 
     def __post_init__(self):
         counts = (self.model_calls, self.provider_attempts, self.tool_calls,
-                  self.output_tokens_per_call, self.total_tokens, self.context_bytes, self.preview_bytes)
+                  self.output_tokens_per_call, self.total_tokens, self.context_bytes, self.preview_bytes,
+                  self.media_calls)
         if any(type(count) is not int or count <= 0 for count in counts):
             raise ValueError("Execution limits must be positive integers")
         if (type(self.corrections) is not int or self.corrections < 0
@@ -95,7 +100,9 @@ class Stage3Result:
     rollout: OptimizationResult | None = None
 
     def to_json(self) -> str:
-        return exact_json({"trace_schema": "stage4.2" if self.rollout is not None else "stage3.1", "run": self})
+        schema = "stage5.2" if self.prompt_version.startswith("stage5-") else (
+            "stage4.2" if self.rollout is not None else "stage3.1")
+        return exact_json({"trace_schema": schema, "run": self})
 
 
 @dataclass
@@ -119,6 +126,7 @@ class _State:
     decision: Decision | None = None
     synthesis_requested: bool = False
     rollout: RolloutExecution | None = None
+    inspected: dict = field(default_factory=dict)
 
     def record_attempt(self, attempt: ModelAttempt):
         self.attempts.append(attempt)
@@ -153,15 +161,20 @@ class _State:
 
 class CaseAgent:
     def __init__(self, evidence: EvidenceTools, model: Model, *, limits: Limits = Limits(),
-                 optimizer: Optimizer | None = None):
+                 optimizer: Optimizer | None = None, stage5=None):
+        if stage5 is not None and optimizer is None:
+            raise ValueError("Stage 5 requires the budget optimizer")
         self.evidence = evidence
         self.model = model
         self.limits = limits
         self.optimizer = optimizer
+        self.stage5 = stage5
         self._prompt = (Path(__file__).resolve().parents[1] / "prompts" / "stage3.md").read_text(encoding="utf-8")
         if optimizer is not None:
             self._prompt = (Path(__file__).resolve().parents[1] / "prompts" / "stage4.md").read_text(encoding="utf-8")
-        self._prompt_version = ("stage4-" if optimizer is not None else "stage3-") + sha256(self._prompt.encode()).hexdigest()[:12]
+        if stage5 is not None:
+            self._prompt = (Path(__file__).resolve().parents[1] / "prompts" / "stage5.md").read_text(encoding="utf-8")
+        self._prompt_version = ("stage5-" if stage5 is not None else "stage4-" if optimizer is not None else "stage3-") + sha256(self._prompt.encode()).hexdigest()[:12]
 
     def run(self, context: CaseContext, *, authorized_rollout_on: date | None = None) -> Stage3Result:
         if authorized_rollout_on is None and self.optimizer is not None:
@@ -179,15 +192,16 @@ class CaseAgent:
             "secondary_metric": request.secondary_metric, "secondary_operator": request.secondary_operator,
             "secondary_limit_pct": request.secondary_limit_pct, "authorized_rollout_on": authorized_rollout_on,
             "services": {"optimization": "available" if self.optimizer is not None else "unavailable",
-                         "multimodal_inspection": "unavailable",
-                         "experiment_feasibility": "unavailable"},
+                         "multimodal_inspection": "available" if self.stage5 is not None else "unavailable",
+                         "experiment_feasibility": "available" if self.stage5 is not None else "unavailable"},
         }
         state.events.append({"type": "case_context", **trusted})
         horizon = authorized_rollout_on.isoformat() if authorized_rollout_on else None
         error = None
         try:
             baseline = {"trusted_context": trusted, "evidence": {}}
-            for name in (ToolName.REQUEST, ToolName.GUARDRAILS, ToolName.CONSTRAINTS):
+            names = (ToolName.REQUEST,) if self.stage5 else (ToolName.REQUEST, ToolName.GUARDRAILS, ToolName.CONSTRAINTS)
+            for name in names:
                 baseline["evidence"][name] = self._baseline(state, case, name, horizon, deadline)
             state.messages.append({"role": "user", "content": exact_json(baseline)})
             self._run_loop(state, case, horizon, deadline)
@@ -196,6 +210,8 @@ class CaseAgent:
             state.events.append({"type": "failure", "code": error})
         evidence_trace = case.traces
         completion = Completion.STAGE4_VALIDATED if self.optimizer is not None else Completion.STAGE3_VALIDATED
+        if self.stage5 is not None:
+            completion = Completion.STAGE5_VALIDATED
         return Stage3Result(
             request.case_id, request.campaign_id, request.as_of, case.case.release_id, self.model.provider,
             self.model.model, self._prompt_version, Completion.FAILED if error else completion,
@@ -261,10 +277,10 @@ class CaseAgent:
                 {"role": "user", "content": exact_json({"original_summary": row["summary"]})},
             ]
         elif self.model.provider == "fireworks" and state.requirements:
-            schema = self._fireworks_decision_schema(schema, state)
+            schema = self._fireworks_decision_schema(schema, state, compact=self.stage5 is not None)
         # During correction, restrict the response to the rejected fields from the prior draft.
         tools = [] if state.patch_fields or state.synthesis_requested else tool_definitions(
-            interpreted=bool(state.requirements),
+            interpreted=bool(state.requirements), inspection=self.stage5 is not None,
         )
         state.model_calls += 1
         started = monotonic()
@@ -282,7 +298,7 @@ class CaseAgent:
         return turn
 
     @staticmethod
-    def _fireworks_decision_schema(schema, state):
+    def _fireworks_decision_schema(schema, state, *, compact=False):
         updated = dict(schema["properties"])
         if "answers" in updated:
             answers = updated["answers"]
@@ -299,9 +315,11 @@ class CaseAgent:
             bounded = {
                 **fields,
                 "source_ids": {**fields["source_ids"], "maxItems": 20,
-                               "items": {"type": "string", "enum": sorted(state.ledger.sources)}},
+                               "items": ({"type": "string"} if compact else
+                                         {"type": "string", "enum": sorted(state.ledger.sources)})},
                 "fact_paths": facts,
-                "summary": {**fields["summary"], "maxLength": 600, "pattern": FIREWORKS_SUMMARY_PATTERN},
+                "summary": {**fields["summary"], "maxLength": 600,
+                            **({} if compact else {"pattern": FIREWORKS_SUMMARY_PATTERN})},
             }
             count = len(state.requirements)
             updated["answers"] = {
@@ -344,13 +362,14 @@ class CaseAgent:
                 if not interpreted and state.requirements:
                     if self.optimizer is not None:
                         self._check_time(deadline)
-                        state.rollout = execute_rollout(case, self.optimizer)
+                        state.rollout = (apply_rollout(case, self.optimizer) if self.stage5 else
+                                         execute_rollout(case, self.optimizer))
                         state.events.append(state.rollout.trace())
                         state.ledger.add_rollout(state.rollout, state.requirements)
                         state.messages.append({"role": "user", "content": exact_json({
                             "host_verified_rollout": state.rollout.preview(),
                         })})
-                    if self.model.provider == "fireworks":
+                    if self.model.provider == "fireworks" and self.stage5 is None:
                         self._prefetch_eligible_metrics(state, case, horizon, deadline)
                 continue
             if not state.requirements:
@@ -381,6 +400,19 @@ class CaseAgent:
                 self._correct(state, issues)
                 continue
             self._check_time(deadline)
+            if self.stage5 is not None:
+                creative, trials, summaries, refs, plans, findings = self.stage5.complete(
+                    case, state.rollout, state.ledger, state.requirements, draft,
+                )
+                state.ledger.stage5_creative = creative
+                state.ledger.stage5_comparisons = trials
+                state.ledger.stage5_summaries = summaries
+                state.ledger.stage5_sources = refs
+                state.ledger.stage5_findings = findings
+                for source in refs:
+                    state.ledger.sources.setdefault(source.source_id, source)
+                state.events.append({"type": "creative_experiment_validation", "plans": plans,
+                                     "creative": creative, "comparisons": trials})
             decision = materialize(draft, state.ledger, state.context)
             try:
                 validate_decision(decision, state.ledger, state.context)
@@ -531,13 +563,51 @@ class CaseAgent:
                                             for index, item in enumerate(requirements, 1)]}
                 state.events.append({"type": "tool", "model_call": state.model_calls, "name": INTERPRET,
                                      "call_id": call.call_id, "status": "ok", **payload})
+            elif state.requirements and self.stage5 is not None and name == TRIAL:
+                if args or state.rollout is None:
+                    raise ValueError("Experiment financing is host owned")
+                payload, refs = self.stage5.trial_preview(state.rollout)
+                for ref in refs:
+                    state.ledger.sources.setdefault(ref.source_id, ref)
+                self._consume_tool(state)
+                state.events.append({"type": "tool", "origin": "model", "name": TRIAL, "call_id": call.call_id,
+                                     "status": payload["status"], "preview": payload})
+            elif state.requirements and self.stage5 is not None and name in (INSPECT, PEER_INSPECT):
+                if set(args) != {"delivery_id", "asset_order"}:
+                    raise ValueError("Expected a delivery ID and exact attachment order")
+                key = name + exact_json(args)
+                cached = key in state.inspected
+                refs = ()
+                if cached:
+                    payload = {"status": state.inspected[key]["status"], "deduplicated": True,
+                               "delivery_id": args["delivery_id"]}
+                    stats, evidence = (), None
+                else:
+                    if len(state.inspected) >= self.limits.media_calls:
+                        raise ValueError("Case media inspection allowance exhausted")
+                    payload, refs, stats, evidence = self.stage5.inspect(
+                        case, args["delivery_id"], args["asset_order"],
+                        inventory="owned" if name == INSPECT else "peer",
+                    )
+                    if len(exact_json(payload)) > self.limits.preview_bytes:
+                        raise ValueError("Inspection result exceeds preview allowance")
+                    state.inspected[key] = payload
+                    for ref in refs:
+                        state.ledger.sources.setdefault(ref.source_id, ref)
+                    if evidence is not None:
+                        state.ledger.stage5_observations.append(evidence)
+                self._consume_tool(state)
+                state.events.append({"type": "tool", "origin": "model", "name": name, "call_id": call.call_id,
+                                     "status": payload["status"], "arguments": args, "preview": payload,
+                                     "deduplicated": cached, "cache_hit": bool(evidence and evidence[-1]),
+                                     "sources": refs, "provider_attempts": stats})
             elif not state.requirements or name not in ROUTES:
                 raise ValueError("tool unavailable at this step")
             else:
                 tool = ToolName(name)
                 bound = bind_arguments(tool, args, rollout_on=horizon)
                 payload = self._evidence(state, case, tool, bound, origin="model", call_id=call.call_id)
-        except (TypeError, ValueError, RecursionError):
+        except (TypeError, ValueError, RecursionError, EvidenceError):
             self._consume_tool(state)
             message = "Use an authorized tool with the required arguments and case evidence."
             if name == INTERPRET and not state.requirements:
@@ -545,7 +615,8 @@ class CaseAgent:
             payload = {"error": {"code": "invalid_tool_request",
                                  "message": message}}
             state.events.append({"type": "tool", "model_call": state.model_calls, "call_id": call.call_id,
-                                 "name": name if name in ROUTES or name == INTERPRET else "unregistered",
+                                 "name": name if name in ROUTES or name in (INTERPRET, INSPECT, PEER_INSPECT, TRIAL)
+                                 else "unregistered",
                                  "status": "rejected", "error": payload["error"],
                                  "argument_digest": sha256(call.arguments.encode()).hexdigest()})
             arguments = "{}"

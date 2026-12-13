@@ -73,7 +73,7 @@ def _function(name, purpose, schema, *, strict=True):
     }}
 
 
-def tool_definitions(*, interpreted: bool) -> list[dict]:
+def tool_definitions(*, interpreted: bool, inspection: bool = False) -> list[dict]:
     if not interpreted:
         return [_function(INTERPRET, "Record each explicit deliverable as a separate requirement before gathering more evidence.",
                           INTERPRET_SCHEMA)]
@@ -88,6 +88,15 @@ def tool_definitions(*, interpreted: bool) -> list[dict]:
         if route.paged:
             properties.update(limit=NULL_INT, offset=NULL_INT)
         definitions.append(_function(name.value, route.purpose, object_schema(**properties)))
+    if inspection:
+        definitions.append(_function("inspect_served_creative",
+                                     "Inspect the exact registered owned image or served video for a visible delivery.",
+                                     object_schema(delivery_id=TEXT, asset_order={"type": "integer"})))
+        definitions.append(_function("inspect_peer_image",
+                                     "Inspect a registered image from a retrieved peer delivery for contextual comparison.",
+                                     object_schema(delivery_id=TEXT, asset_order={"type": "integer"})))
+        definitions.append(_function("review_experiment_feasibility",
+                                     "Read verified rollout residual and signed experiment quote feasibility.", object_schema()))
     return definitions
 
 

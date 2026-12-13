@@ -223,6 +223,7 @@ class ExperimentDesign:
     proposed_change: str
     held_fixed: tuple[str, ...]
     sources: tuple[SourceRef, ...]
+    future_only: bool = False
 
 
 @dataclass(frozen=True)

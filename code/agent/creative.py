@@ -350,6 +350,14 @@ class LocalCreativeService(CreativeService):
         self._dataset = dataset
         self._registries = {}
 
+    @property
+    def client(self):
+        return self._client
+
+    @property
+    def cache_hits(self):
+        return self._cache.hits
+
     def inspect(self, inputs: InspectionInput) -> InspectionResult:
         try:
             if self._dataset is None:

@@ -113,7 +113,7 @@ def _image_approval(case, item, question):
     return None
 
 
-def _authorized_inputs(case):
+def _authorized_inputs(case, creative_clearance=None):
     packet = case.constraint_packet()
     context = packet.context
     question = context.request.question
@@ -129,14 +129,23 @@ def _authorized_inputs(case):
                                    reasons=("rollout_date_unresolved",)))
             continue
         image_gate = media_required or "conditional_clearance" in item.reasons
+        if creative_clearance is not None and (
+            image_gate or "placement_approval" in item.reasons or "provisional_clearance" in item.reasons
+        ) and all(reason in ("scope_approved_and_spend_ceiling_known", "conditional_clearance",
+                             "placement_approval", "provisional_clearance") for reason in item.reasons):
+            if proof := creative_clearance(case, item):
+                amended.append(replace(item, eligibility=Eligibility.ELIGIBLE, reasons=("verified_creative",),
+                                       restrictions=(*item.restrictions, *proof)))
+                continue
         image_only = item.eligibility is Eligibility.ELIGIBLE or item.reasons == ("conditional_clearance",)
         if image_gate and image_only and (approval := _image_approval(case, item, question)):
             amended.append(replace(item, eligibility=Eligibility.ELIGIBLE, reasons=("verified_image_clearance",),
                                    restrictions=(*item.restrictions, Restriction("verified_image_clearance", approval))))
             continue
         if image_gate:
-            condition = Restriction("served_creative_clearance_required", TermSource(
-                request_ref(context, "question").source_id, media_required[0],
+            condition = Restriction("served_creative_clearance_required", (
+                TermSource(request_ref(context, "question").source_id, media_required[0])
+                if media_required else item.ad_limit.selected.source
             ))
             amended.append(replace(item, eligibility=Eligibility.UNRESOLVED,
                                    reasons=tuple(dict.fromkeys((*item.reasons, condition.kind)))
@@ -373,9 +382,9 @@ class RolloutExecution:
                 "secondary": secondary}
 
 
-def execute_rollout(case, optimizer: Optimizer) -> RolloutExecution:
+def execute_rollout(case, optimizer: Optimizer, *, creative_clearance=None) -> RolloutExecution:
     started = perf_counter_ns()
-    inputs = _authorized_inputs(case)
+    inputs = _authorized_inputs(case, creative_clearance)
     constructed = perf_counter_ns()
     result = optimizer.optimize(inputs)
     solved = perf_counter_ns()

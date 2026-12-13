@@ -1,0 +1,69 @@
+{
+  "media/amazon/grocery-fiber-staples-1651592216504856.mp4": {
+    "sha256": "8f8286d80b648766fcab7d8ff07627f511356f1cd05ffc18fbbdb550243bf95d",
+    "observations": [
+      [
+        9309,
+        "Man alone at kitchen counter, drinking from a mug"
+      ]
+    ]
+  },
+  "media/att/bring-your-phone-video-1001434886017838.mp4": {
+    "sha256": "ec49adf55a0bb8fd3909f1a644a63b9ef5e7ff88ba9f06535c49ca80f28147a0",
+    "observations": [
+      [
+        10560,
+        "AT&T Unlimited starting at $25 per month per line for 4 lines. Hands display phones."
+      ]
+    ]
+  },
+  "media/github/automate-release-notes-1123269653856922.mp4": {
+    "sha256": "5e0c05a82654b7e849ee608daa722e14d84a08e5d118cfaf3e4f3580008ce6d0",
+    "observations": [
+      [
+        4520,
+        "New automation setup dialog with Trigger, Time of day, and Day of week fields"
+      ],
+      [
+        11252,
+        "Release notes draft with a readable Highlights section"
+      ]
+    ]
+  },
+  "media/hersheys/creme-bars-6s-1071196952278470.mp4": {
+    "sha256": "c73eeb90b9393caca7372697777019d19b84211e37c38349ddc7308bb369f92f",
+    "observations": [
+      [
+        372,
+        "Legible Hershey’s Salted Caramel Creme wrapper in foreground"
+      ]
+    ]
+  },
+  "media/ikea/wall-anchoring-general-959169843241535-preview-1881889356124209.jpg": {
+    "sha256": "555558fb98409d134305b82e0a97e9c6b32d1a08da4d2c454493972ef3d4e929",
+    "observations": [
+      [
+        null,
+        "Tilted white dresser with open drawers and a woman steadying it. Upper area is blank."
+      ]
+    ]
+  },
+  "media/stripe/get-paid-without-code-956203527035969.mp4": {
+    "sha256": "4d89c7306b0ab1fcb8847b9d7f18fb6b16f530e39adfe587e215def6095a5378",
+    "observations": [
+      [
+        22792,
+        "Purple end card reading Start selling in minutes with payment links"
+      ]
+    ]
+  },
+  "media/stripe/share-a-payment-link-1683921193299585.mp4": {
+    "sha256": "9ca1992e45a042047f27da99b46e4973bcd38536222882194b446ad2dce296df",
+    "observations": [
+      [
+        24800,
+        "Example checkout with a readable Payment method list including Card, AU BECS Direct Debit, WeChat and Alipay"
+      ]
+    ]
+  }
+}

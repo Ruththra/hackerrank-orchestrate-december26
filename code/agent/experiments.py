@@ -39,6 +39,14 @@ _EXPLICIT_CHANGE = re.compile(
     r"\b(?:test that|A/B design for|controlled test of|wants to try|balance can buy)\s+"
     r"([^.!?]{10,120})(?=[.!?])", re.I
 )
+_OPENING_COPY_TEST = re.compile(r"\b(?:two-arm verification-message test|controlled test of the sentence about verification)\b",
+                                re.I)
+
+
+def result_deadline(request) -> date | None:
+    due = _RESULT_DEADLINE.search(request.question)
+    return (_parse_start_date(due["after"] or due["before"] or due["dated"],
+                              reference_year=request.as_of.year) if due else None)
 
 
 def _quantize_usd(value: Decimal) -> Decimal:
@@ -263,9 +271,7 @@ class LocalExperimentService(ExperimentService):
         chosen_quote: QuoteIngredients | None = None
         chosen_feasibility: FeasibilityCheck | None = None
         if candidate_quotes:
-            due = _RESULT_DEADLINE.search(req.question)
-            deadline = _parse_start_date(due["after"] or due["before"] or due["dated"],
-                                         reference_year=req.as_of.year) if due else None
+            deadline = result_deadline(req)
             evaluated = [
                 (
                     q,
@@ -342,13 +348,18 @@ class LocalExperimentService(ExperimentService):
         funded = {row.placement for row in inputs.rollout.allocations}
         if design := inputs.design:
             ids = {ref.source_id for ref in design.sources}
-            if (design.baseline in funded and design.observed_cue.strip() and design.proposed_change.strip()
+            historical = design.future_only and any(
+                p.scope.eligible is True and p.historical is not None
+                and Placement(p.scope.scope_id, p.ad_id) == design.baseline for p in inputs.constraints.placements)
+            if ((design.baseline in funded or historical) and design.observed_cue.strip() and design.proposed_change.strip()
                     and design.held_fixed and design.baseline.ad_id in ids
                     and all(ref.published_on is None or ref.published_on <= request.as_of for ref in design.sources)):
                 return design
             return None
         explicit = _EXPLICIT_CHANGE.search(request.question)
-        if not explicit:
+        change = ("move the existing verification instruction to the opening sentence"
+                  if _OPENING_COPY_TEST.search(request.question) else explicit[1] if explicit else None)
+        if not change:
             return None
         matching = {Placement(*q.placement_key) for q in inputs.constraints.testing_quotes
                     if q.placement_key and chosen_quote is not None and q.ingredients == chosen_quote} & funded
@@ -357,7 +368,7 @@ class LocalExperimentService(ExperimentService):
             return None
         baseline, = candidates
         return ExperimentDesign(
-            baseline, "the current delivered creative", explicit[1],
+            baseline, "the current delivered creative", change,
             ("eligible audience", "market and placement", "offer", "CTA", "equal arm spend"),
             (request_ref(context, "question"),
              SourceRef("ads", (baseline.ad_id,), "Authorized rollout variant used as the test control")),

@@ -49,6 +49,8 @@ def term_ref(context, source: TermSource) -> SourceRef:
         return SourceRef("ads", (source.source_id,), source.text)
     if source.source_id.startswith("media/"):
         return SourceRef("media", (source.source_id,), source.text)
+    if source.source_id.startswith("video-segment_"):
+        return SourceRef("video_segment_metrics", (source.source_id,), source.text, source.reported_on)
     field = "budget_usd" if source.source_id.endswith(":budget_usd") else "question"
     ref = request_ref(context, field)
     return SourceRef(ref.source, ref.key, source.text, source.reported_on, field=field)

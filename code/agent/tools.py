@@ -347,9 +347,28 @@ class CaseTools:
         delivered = {row.delivery.ad_id for row in self._owned.deliveries}
         return tuple(ad for ad in self._owned.ads if ad.ad_id in delivered)
 
-    def owned_creative(self, ad_id: str) -> CreativeEvidence:
+    def owned_creative(self, ad_id: str, *, delivery_id: str | None = None) -> CreativeEvidence:
         """Resolve the exact delivered asset and its registered intrinsic observations."""
-        return self._run.media.creative(self._owned, ad_id)
+        return self._run.media.creative(self._owned, ad_id, delivery_id=delivery_id)
+
+    def owned_segments(self, delivery_id: str):
+        return self._run.media.segments(self._owned, delivery_id=delivery_id)
+
+    def inspection_input(self, delivery_id: str, asset_order: int, *, window=None, inventory="owned"):
+        from .services import InspectionInput, Placement
+
+        selected = self._owned if inventory == "owned" else self._peers
+        snapshot = (self._by_delivery.get(delivery_id) if inventory == "owned" else
+                    next((row for row in selected.deliveries if row.delivery.delivery_id == delivery_id), None))
+        if snapshot is None:
+            raise ValueError("inspection_requires_scoped_delivery")
+        delivery = snapshot.delivery
+        creative = self._run.media.creative(selected, delivery.ad_id, delivery_id=delivery_id)
+        source = self._run.media.inspection_source(
+            selected, delivery.ad_id, asset_order, window=window, delivery_id=delivery_id,
+        )
+        return InspectionInput(self._context, Placement(delivery.scope_id, delivery.ad_id), delivery_id,
+                               creative.assets[asset_order - 1], source, window, inventory)
 
     def _arguments(self, tool: ToolName, arguments: Mapping[str, object] | None) -> dict[str, int | str]:
         if arguments is None:

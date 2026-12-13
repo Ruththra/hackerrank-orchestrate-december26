@@ -177,6 +177,12 @@ class Ledger:
         self.creatives = {}
         self.row_sources = {}
         self.rollout = None
+        self.stage5_observations = []
+        self.stage5_creative = ()
+        self.stage5_comparisons = ()
+        self.stage5_summaries = ()
+        self.stage5_sources = ()
+        self.stage5_findings = {}
 
     def add(self, key: str, preview: Preview):
         self.previews[key] = preview
@@ -599,7 +605,7 @@ def _comparison_fields(comparison: ComparisonSummary):
 
 def materialize(draft: Draft, ledger: Ledger, context: CaseContext) -> Decision:
     cited = {identifier for answer in draft.answers for identifier in answer.source_ids}
-    summaries = []
+    summaries = list(ledger.stage5_summaries)
     for answer in draft.answers:
         if ledger.rollout is not None and ledger.host_answers(ledger.interpreted_topics[answer.requirement - 1]):
             continue
@@ -638,6 +644,11 @@ def materialize(draft: Draft, ledger: Ledger, context: CaseContext) -> Decision:
             for view in (arm.primary, arm.secondary.metric if arm.secondary else None):
                 if view and view.coverage:
                     cited.update(view.coverage.selected_report_ids)
+    analyzed = tuple(
+        {**_comparison_fields(ledger.comparisons[key]), "finding": ledger.stage5_findings[key]}
+        if key in ledger.stage5_findings else _comparison_fields(ledger.comparisons[key])
+        for key in draft.comparisons
+    )
     cited.update(item["ad_variant_id"] for item in draft.copy_recommendations)
     market_order = ledger.net_media_market_order(context)
     if market_order:
@@ -654,9 +665,11 @@ def materialize(draft: Draft, ledger: Ledger, context: CaseContext) -> Decision:
     else:
         cited.update(ref.source_id for ref in rollout.sources())
         summaries.append(rollout.rationale())
+    cited.update(ref.source_id for ref in ledger.stage5_sources)
     refs = tuple(ledger.sources[key].evidence_entry() for key in sorted(cited & ledger.sources.keys()))
-    return Decision(context.request.case_id, allocations, budget, tuple(metrics), draft.copy_recommendations,
-                    tuple(_comparison_fields(ledger.comparisons[key]) for key in draft.comparisons),
+    return Decision(context.request.case_id, allocations, budget, tuple(metrics),
+                    draft.copy_recommendations + tuple(ledger.stage5_creative),
+                    analyzed + tuple(ledger.stage5_comparisons),
                     refs, " ".join(summaries))
 
 
@@ -720,11 +733,22 @@ def validate_decision(decision: Decision, ledger: Ledger, context: CaseContext) 
     ):
         raise ValueError("Published rollout is missing metrics or evidence")
     for comparison in decision.comparisons:
+        if comparison in ledger.stage5_comparisons:
+            if comparison.get("available_for_test_usd", expected_budget) != expected_budget:
+                raise ValueError("Proposed experiment must use the verified rollout residual")
+            continue
         _object(comparison, ("status", "comparison_id", "arms", "varied", "held_fixed", "finding"))
         record = ledger.comparisons.get(comparison["comparison_id"])
-        if record is None or comparison["comparison_id"] not in cited or comparison != _comparison_fields(record):
+        expected = _comparison_fields(record) if record else None
+        if expected and comparison["comparison_id"] in ledger.stage5_findings:
+            expected["finding"] = ledger.stage5_findings[comparison["comparison_id"]]
+        if record is None or comparison["comparison_id"] not in cited or comparison != expected:
             raise ValueError("Invalid published comparison")
     for recommendation in decision.creative_recommendations:
+        if recommendation in ledger.stage5_creative:
+            if recommendation["ad_variant_id"] not in cited:
+                raise ValueError("Observed creative recommendation is missing its citation")
+            continue
         _object(recommendation, ("ad_variant_id", "element", "reference", "proposed_change"))
         variant = recommendation["ad_variant_id"]
         record = ledger.creatives.get(variant)
