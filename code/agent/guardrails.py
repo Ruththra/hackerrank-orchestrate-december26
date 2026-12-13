@@ -1,5 +1,6 @@
 """Official metric status projection and exact, evidence-bound guardrails."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -10,7 +11,7 @@ import re
 
 from .decision import CaseMetrics, Coverage, Metric, MetricState, Number, Ratio, event_bound, percent, present
 from .requests import CaseContext, SecondaryOperator
-from .temporal import Availability, SelectedCaseEvidence
+from .temporal import Availability, DeliverySnapshots, SelectedCaseEvidence
 
 
 class MetricStatus(StrEnum):
@@ -295,6 +296,19 @@ def evaluate_signed_audit(audit: SignedAudit, context: CaseContext) -> AuditBoun
     return AuditBound(audit, lower, upper, allowed - audit.adjudicated_events, guardrail)
 
 
+def report_timings(
+    metric: Metric, by_delivery: Mapping[str, DeliverySnapshots], family: str,
+) -> tuple[ReportTiming, ...]:
+    records = []
+    for key in metric.coverage.all_delivery_ids:
+        snapshot = getattr(by_delivery[key], family)
+        report = snapshot.selected
+        if report is not None:
+            records.append(ReportTiming(key, report.report_id, report.reported_on, report.settles_on,
+                                        snapshot.window_start, snapshot.window_end, snapshot.availability))
+    return tuple(records)
+
+
 def validate_case(
     evidence: SelectedCaseEvidence, metrics: CaseMetrics,
 ) -> dict[tuple[str, str], PlacementValidation]:
@@ -303,21 +317,11 @@ def validate_case(
     by_delivery = {row.delivery.delivery_id: row for row in evidence.deliveries}
     audit = _routing_audit(evidence)
 
-    def timing(metric: Metric, family: str) -> tuple[ReportTiming, ...]:
-        records = []
-        for key in metric.coverage.all_delivery_ids:
-            snapshot = getattr(by_delivery[key], family)
-            report = snapshot.selected
-            if report is not None:
-                records.append(ReportTiming(key, report.report_id, report.reported_on, report.settles_on,
-                                            snapshot.window_start, snapshot.window_end, snapshot.availability))
-        return tuple(records)
-
     result = {}
     for key, placement in metrics.placements.items():
-        primary = metric_status(placement.primary, timing(placement.primary, "outcome"))
+        primary = metric_status(placement.primary, report_timings(placement.primary, by_delivery, "outcome"))
         secondary = evaluate_guardrail(placement.secondary, evidence.context,
-                                       timing(placement.secondary, "secondary"))
+                                       report_timings(placement.secondary, by_delivery, "secondary"))
         floor = minimum_outcomes(placement.metrics["max_confirmed_outcomes"], evidence.context)
         bound = evaluate_signed_audit(audit, evidence.context) if (
             audit is not None and key == (audit.scope_id, audit.ad_id)
