@@ -2,6 +2,8 @@
 
 **Component acceptance passed.** The host can optimize a typed Stage 2 packet and validate the result without provider calls. The original lettered Stage 4 master text was absent from the available checkout and conversation. The matrix tracks the supplied Phase 4.1 requirements. Exact letter-by-letter reconciliation remains open.
 
+The [Phase 4.2 acceptance record](acceptance.md) contains the subsequent integration and release-wide verification results.
+
 ## Host contract
 
 ```python

@@ -29,13 +29,22 @@ Build your agent and evaluator in `code/`. Use the Python starter files or anoth
 - Generate one campaign plan for each request in `dataset/marketing_requests.csv`. Write the generated file to `output.csv` in the repository root.
 - Run your evaluator on the agent traces for the scored requests and include the results in `code.zip`.
 
-The Stage 3 entry point runs development cases with Python 3.11 or later. Copy `.env.example` to the repository root as `.env` and configure the selected provider. Use `FIREWORKS_API_KEY` for Fireworks, `GEMINI_API_KEY` for Gemini or `OPENAI_API_KEY` for OpenAI. Existing process environment variables take precedence. For a bounded Fireworks run, pass `--max-estimated-cost-usd` with your authorized amount. Check your project tier and authorization to send challenge evidence before running live cases.
+The development entry point runs selected cases with Python 3.11 or later. Copy `.env.example` to the repository root as `.env` and configure the selected provider. Use `FIREWORKS_API_KEY` for Fireworks, `GEMINI_API_KEY` for Gemini or `OPENAI_API_KEY` for OpenAI. Existing process environment variables take precedence. For a bounded Fireworks run, pass `--max-estimated-cost-usd` with your authorized amount. Check your project tier and authorization to send challenge evidence before running live cases.
 
 ```bash
 python3 code/main.py --dataset-root "$PWD/dataset" --case-id case_01 --case-id case_03
 ```
 
-Stage 3 emits JSONL traces and output-shaped decisions for development. The [Stage 3 acceptance record](./docs/stage3/acceptance.md) describes the provider settings, verification results, and remaining service dependencies. The blank template at [`dataset/output.csv`](./dataset/output.csv) shows the required submission header.
+The runtime emits JSONL traces with the verified rollout, model-selected evidence, and output-shaped development decisions. Use `--stage3-only` to reproduce the reasoning-only runtime. See [provider settings](./docs/stage3/acceptance.md) and [Stage 4 verification](./docs/stage4/acceptance.md).
+
+The offline Stage 4 harness compares all 37 worked allocations and verifies the rollout across the 500 scored requests without provider calls. Give it a new trace path outside the release directory.
+
+```sh
+PYTHONPATH=code python3 code/evaluation/stage4_acceptance.py \
+  --dataset-root "$PWD/dataset" --trace-jsonl /tmp/orchestrate-stage4-offline.jsonl
+```
+
+The blank template at [`dataset/output.csv`](./dataset/output.csv) shows the required submission header.
 
 ---
 
