@@ -1,6 +1,7 @@
 """Host-owned inputs and results for the Stage 4 and Stage 5 services."""
 
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
 from fractions import Fraction
 from typing import Literal, Protocol
@@ -11,6 +12,7 @@ from .evidence import SourceFile
 from .media import AssetDescriptor, OriginalWindow
 from .provenance import SourceRef
 from .requests import CaseContext
+from .relational import ScopeEvidence
 from .tools import ComparisonSummary
 
 
@@ -146,6 +148,29 @@ class InspectionResult:
     status: Literal["observed", "unavailable"]
     observations: tuple[Observation, ...] = ()
     reason: str | None = None
+    binding: "InspectionBinding | None" = None
+
+
+@dataclass(frozen=True)
+class InspectionBinding:
+    case_id: str
+    ad_id: str
+    scope: ScopeEvidence
+    delivery_id: str
+    inventory: Literal["owned", "peer"]
+    delivered_on: date
+    window: OriginalWindow | None
+    benchmark_window: "BenchmarkWindow | None" = None
+
+
+@dataclass(frozen=True)
+class BenchmarkWindow:
+    delivery_id: str
+    qualifying_event: str
+    measurement_definition: str
+    start_on: date
+    end_on: date
+    source: SourceRef
 
 
 @dataclass(frozen=True)
@@ -186,6 +211,18 @@ class ExperimentInput:
     constraints: ConstraintPacket
     rollout: OptimizationResult
     comparison: CompletedExperimentInput | None = None
+    design: "ExperimentDesign | None" = None
+
+
+@dataclass(frozen=True)
+class ExperimentDesign:
+    """One proposed change to an authorized baseline, supported by scoped evidence."""
+
+    baseline: Placement
+    observed_cue: str
+    proposed_change: str
+    held_fixed: tuple[str, ...]
+    sources: tuple[SourceRef, ...]
 
 
 @dataclass(frozen=True)
@@ -201,6 +238,23 @@ class ExperimentPlan:
     fits_deadline: bool | None = None
     sources: tuple[SourceRef, ...] = ()
     reason: str | None = None
+    quote_name: str | None = None
+    settles_on: date | None = None
+    quote_options: tuple["ExperimentQuoteOption", ...] = ()
+
+
+@dataclass(frozen=True)
+class ExperimentQuoteOption:
+    name: str
+    estimated_cost_usd: Decimal | None
+    fits_budget: bool | None
+    fits_deadline: bool | None
+    settles_on: date | None
+    required_per_arm: int | None
+    available_per_arm: int | None
+    sources: tuple[SourceRef, ...]
+    reasons: tuple[str, ...]
+    fits_enrollment: bool | None = None
 
 
 class ExperimentService(Protocol):
