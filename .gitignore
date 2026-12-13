@@ -17,3 +17,6 @@ __pycache__/
 /code.zip
 /output.csv
 /chat_transcript.zip
+
+# Scored reports and traces generated at the repository root
+/evaluation/

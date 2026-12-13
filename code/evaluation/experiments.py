@@ -77,6 +77,11 @@ def _terms(quote, req, deadline, available):
 def _verify_proposal(item, raw, plan, proposals, note):
     if item.get("comparison_id") is not None or not text(item.get("decision_rule")):
         note("Reasoning", "invalid_test_design", "Future tests require an unidentified comparison and a switch rule.")
+    if "should the draft-to-publish step appear before the high-level benefit" in raw.req.question.casefold():
+        variation = item.get("varied", [])
+        if len(variation) != 1 or not all(word in variation[0].casefold()
+                                          for word in ("draft-to-publish", "before", "high-level benefit")):
+            note("Reasoning", "wrong_requested_trial_change", "The proposed trial must isolate the requested sequence change.")
     residual = plan["unallocated_budget_usd"]
     deadline = result_deadline(raw.req)
     if "fits_deadline" in item and (not deadline or item["fits_deadline"] not in (True, False, None)

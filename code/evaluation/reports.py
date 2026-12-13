@@ -45,12 +45,15 @@ def _usage(entries, model, allow_cost):
         categories["thinking"] += usage.thinking_tokens or 0
         categories["tool"] += usage.tool_input_tokens or 0
         cost = usage.estimated_cost(model) if allow_cost else None
+        if model == "gemini-3-flash-preview" and not allow_cost:
+            input_bound = usage.input_tokens + (usage.tool_input_tokens or 0)
+            cost = (Decimal(input_bound) + 3 * max(0, usage.total_tokens - input_bound)) / 1_000_000
         if cost is not None:
             costs.append(cost)
     return reported, categories, costs
 
 
-def render_usage(traces, *, cohort, total_cases, judge=None, superseded=()):
+def render_usage(traces, *, cohort, total_cases, judge=None, superseded=(), judge_records=()):
     rows = defaultdict(lambda: [0, []])
     cache = 0
     incomplete_logs = 0
@@ -74,7 +77,9 @@ def render_usage(traces, *, cohort, total_cases, judge=None, superseded=()):
                     incomplete_logs += 1
                     continue
                 for attempt in attempts:
-                    if attempt.get("cache_hit"):
+                    if attempt.get("cache_hit") or attempt.get("error") in (
+                        "authorized_cost_limit", "media_provider_cooldown"
+                    ):
                         continue
                     model = attempt.get("response_model") or attempt.get("model_id") or "unknown"
                     row = rows["media", "gemini", model]
@@ -93,6 +98,10 @@ def render_usage(traces, *, cohort, total_cases, judge=None, superseded=()):
 
         rows["judge", judge.model.provider, judge.model.model] = [judge.calls, [
             asdict(a.usage) if a.usage is not None else None for a in judge.attempts]]
+    for judge_run in judge_records:
+        row = rows["judge", judge_run["provider"], judge_run["model"]]
+        row[0] += judge_run["calls"]
+        row[1].extend(a.get("usage") for a in judge_run["attempts"])
     lines = ["# Usage report", "", f"Cohort: {_cell(cohort)}  ",
              f"Requests: {total_cases} · Final run traces: {len(traces)} · Superseded runs: {len(superseded)}  ",
              f"Media cache hits: {cache} · Judge cache hits: {judge.cache_hits if judge else 0}", "",
@@ -118,11 +127,16 @@ def render_usage(traces, *, cohort, total_cases, judge=None, superseded=()):
     lines.extend(("", f"Recorded calls: {call_total} · Attempts: {attempt_total} · Token reports: {usage_total}",
                   f"Reported input/output/total tokens: {totals['input']} / {totals['output']} / {totals['total']}",
                   f"Total tokens per request: {totals['total']/total_cases:.2f}" if complete and total_cases
-                  else "Total tokens per request: unknown",
+                  else f"Total tokens per request: unknown (reported minimum: "
+                       f"{totals['total']/total_cases:.2f})" if total_cases else "Total tokens per request: unknown",
                   f"Estimated total USD: {subtotal}" if cost_complete else
                   f"Estimated total USD: unknown (priced-attempt subtotal: {subtotal})",
                   f"Estimated USD per request: {subtotal/total_cases:.8f}" if cost_complete and total_cases
-                  else "Estimated USD per request: unknown"))
+                  else f"Estimated USD per request: unknown (priced-attempt subtotal per request: "
+                       f"{subtotal/total_cases:.8f})" if total_cases else "Estimated USD per request: unknown"))
+    if any(key[0] == "media" and key[2] == "gemini-3-flash-preview" for key in rows):
+        lines.append("Gemini cost uses the published audio input rate for all input because modality splits "
+                     "are unavailable. Output includes thinking. The subtotal is conservative for reported attempts.")
     if not complete:
         lines.append("Usage is incomplete for this cohort. Aggregates include reported counts only.")
     if not rows:
@@ -130,11 +144,11 @@ def render_usage(traces, *, cohort, total_cases, judge=None, superseded=()):
     return "\n".join(lines) + "\n"
 
 
-def write_reports(directory, verdicts, traces, *, cohort, release_id, judge=None, superseded=()):
+def write_reports(directory, verdicts, traces, *, cohort, release_id, judge=None, superseded=(), judge_records=()):
     directory.mkdir(parents=True, exist_ok=True)
     files = {"evaluation.md": render_verdicts(verdicts, cohort=cohort, release_id=release_id),
              "usage_report.md": render_usage(traces, cohort=cohort, total_cases=len(verdicts),
-                                             judge=judge, superseded=superseded)}
+                                             judge=judge, superseded=superseded, judge_records=judge_records)}
     if any((directory / name).exists() for name in files):
         raise FileExistsError("Use a fresh report directory")
     for name, content in files.items():

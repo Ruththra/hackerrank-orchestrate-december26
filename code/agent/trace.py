@@ -13,7 +13,7 @@ _PREDISPATCH_ERRORS = {
     ErrorCode.UNKNOWN_TOOL: {"Unknown evidence tool"},
     ErrorCode.INVALID_ARGUMENTS: {
         "Unexpected tool argument", "Expected an ISO rollout date", "Expected a calendar rollout date",
-        "Creative requires an advertisement identity",
+        "Creative requires an advertisement identity", "Funnel view requires a delivery identity",
         *(f"Invalid {field}" for field in (
             "ad_id", "scope_id", "delivery_id", "comparison_id", "inventory", "offset", "limit",
         )),
@@ -93,6 +93,8 @@ def _check_redacted(record: dict, session: CaseTools) -> None:
         raise ValueError("Rejected tool identity does not match rejection reason")
     if code is ErrorCode.UNAUTHORIZED_HORIZON and tool is not ToolName.CONSTRAINTS:
         raise ValueError("Unexpected rollout rejection")
+    if error["message"] == "Funnel view requires a delivery identity" and tool is not ToolName.SNAPSHOTS:
+        raise ValueError("Unexpected funnel rejection")
     response = ToolResult(SCHEMA_VERSION, session.case, tool, {},
                           error=ToolError(code, error["message"]))
     expected = {

@@ -21,7 +21,7 @@ from .evidence import EvidenceError
 from .synthesis import (
     DRAFT_SCHEMA, FIREWORKS_SUMMARY_PATTERN, Decision, Draft, Ledger, Preview, Requirement,
     exclusion_reasons, interpret, materialize, requests_net_media_market_order,
-    validate_decision, validate_draft,
+    validate_decision, salvage_stage5_draft, validate_draft,
 )
 from .tools import EvidenceTools, ToolName, ToolTrace
 
@@ -176,7 +176,8 @@ class CaseAgent:
             self._prompt = (Path(__file__).resolve().parents[1] / "prompts" / "stage5.md").read_text(encoding="utf-8")
         self._prompt_version = ("stage5-" if stage5 is not None else "stage4-" if optimizer is not None else "stage3-") + sha256(self._prompt.encode()).hexdigest()[:12]
 
-    def run(self, context: CaseContext, *, authorized_rollout_on: date | None = None) -> Stage3Result:
+    def run(self, context: CaseContext, *, authorized_rollout_on: date | None = None,
+            prior_findings: tuple[str, ...] = ()) -> Stage3Result:
         if authorized_rollout_on is None and self.optimizer is not None:
             authorized_rollout_on = rollout_date(context)
         case = self.evidence.bind(context, authorized_rollout_on=authorized_rollout_on)
@@ -203,6 +204,12 @@ class CaseAgent:
             names = (ToolName.REQUEST,) if self.stage5 else (ToolName.REQUEST, ToolName.GUARDRAILS, ToolName.CONSTRAINTS)
             for name in names:
                 baseline["evidence"][name] = self._baseline(state, case, name, horizon, deadline)
+            if prior_findings:
+                baseline["previous_attempt_review"] = {
+                    "instruction": "Verify the flagged items against current tools. Withhold unsupported claims.",
+                    "findings": prior_findings,
+                }
+                state.events.append({"type": "previous_attempt_review", "findings": prior_findings})
             state.messages.append({"role": "user", "content": exact_json(baseline)})
             self._run_loop(state, case, horizon, deadline)
         except ModelError as exc:
@@ -366,9 +373,16 @@ class CaseAgent:
                                          execute_rollout(case, self.optimizer))
                         state.events.append(state.rollout.trace())
                         state.ledger.add_rollout(state.rollout, state.requirements)
-                        state.messages.append({"role": "user", "content": exact_json({
-                            "host_verified_rollout": state.rollout.preview(),
-                        })})
+                        preview = {"host_verified_rollout": state.rollout.preview()}
+                        if self.stage5:
+                            topics = {"creative_placement_gate", "creative_recommendation", "priced_test", "unpriced_test"}
+                            preview["requires_stage5_answer_numbers"] = [
+                                index for index, row in enumerate(state.requirements, 1) if row.topic in topics
+                            ]
+                            if any(row.topic in {"creative_placement_gate", "creative_recommendation"}
+                                   for row in state.requirements):
+                                preview["funded_media_candidates"] = self.stage5.funded_media_candidates(case, state.rollout)
+                        state.messages.append({"role": "user", "content": exact_json(preview)})
                     if self.model.provider == "fireworks" and self.stage5 is None:
                         self._prefetch_eligible_metrics(state, case, horizon, deadline)
                 continue
@@ -396,6 +410,12 @@ class CaseAgent:
                     continue
             state.proposed = proposed
             draft, issues = validate_draft(proposed, state.requirements, state.ledger, state.context)
+            if issues and self.stage5 and state.corrections >= self.limits.corrections:
+                draft, omitted = salvage_stage5_draft(proposed, state.requirements, state.ledger, state.context)
+                if draft:
+                    state.events.append({"type": "bounded_draft_recovery", "original_failures": issues,
+                                         "unverified_requirements": omitted})
+                    issues = {}
             if issues:
                 self._correct(state, issues)
                 continue

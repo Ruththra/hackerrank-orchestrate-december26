@@ -153,6 +153,26 @@ class Stage5Services:
         self.creative = creative
         self.experiments = experiments
 
+    def funded_media_candidates(self, case, execution):
+        """Give the model scoped attachment handles for its first authorized inspection."""
+        candidates = []
+        for allocation in execution.result.allocations:
+            place = allocation.placement
+            try:
+                creative = case.owned_creative(place.ad_id)
+            except EvidenceError:
+                continue
+            for delivery in creative.deliveries:
+                if delivery.scope.scope_id != place.scope_id:
+                    continue
+                for asset in creative.assets:
+                    if asset.status is AssetStatus.AVAILABLE and asset.media_type in ("image", "video"):
+                        candidates.append({"delivery_id": delivery.delivery_id, "asset_order": asset.order,
+                                           "ad_id": place.ad_id, "kind": asset.media_type})
+                        if len(candidates) == 6:
+                            return candidates
+        return candidates
+
     def inspect(self, case, delivery, order, *, inventory="owned"):
         if not isinstance(delivery, str) or type(order) is not int or not 1 <= order <= 8:
             raise ValueError("Use a visible delivery ID and registered attachment order")
@@ -230,12 +250,15 @@ class Stage5Services:
         question = request.question
         need_plan = bool(topics & {"priced_test", "unpriced_test"}) or experiment_requested((question,))
         packet = execution.inputs.constraints
-        if packet.testing_quotes and experiment_requested((question,)):
+        if packet.testing_quotes and (experiment_requested((question,)) or result_deadline(request) is not None):
             need_plan = True
         creative_rows, proposed_rows, summaries, refs = [], [], [], []
         findings = {}
-        if "observed_comparison" in topics:
+        selected_comparisons = set(draft.comparisons) if draft is not None else set()
+        if "observed_comparison" in topics or selected_comparisons:
             for identifier, comparison in ledger.comparisons.items():
+                if "observed_comparison" not in topics and identifier not in selected_comparisons:
+                    continue
                 ids = {identifier}
                 for arm in comparison.arms:
                     ids.update(row.delivery_id for row in arm.assignments)

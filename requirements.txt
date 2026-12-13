@@ -1,0 +1,2 @@
+# The solution uses Python 3.11+ standard-library packages.
+# Install FFmpeg on the system PATH for served-video inspection.

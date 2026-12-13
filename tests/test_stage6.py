@@ -170,7 +170,8 @@ class Stage6EvaluatorTests(TestCase):
         self.assertEqual(row["unallocated_budget_usd"], "14")
 
     def test_semantic_selection_caching_authorization_and_hard_stop(self):
-        model = ScriptedModel(finish(status="uncertain", reason="The cited video cue requires inspection."))
+        model = ScriptedModel(finish(status="uncertain", reason="The cited video cue requires inspection.",
+                                    source_id="", claim_excerpt="", source_excerpt=""))
         with self.assertRaises(ValueError):
             SelectiveJudge(model, max_calls=1)
         judge = SelectiveJudge(model, authorized=True, max_calls=1, max_context_bytes=15_000)

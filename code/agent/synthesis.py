@@ -367,7 +367,7 @@ def _prose(value, allowed_sources, context):
     return value.strip()
 
 
-def _answers(rows, requirements, ledger, context):
+def _answers(rows, requirements, ledger, context, *, complete=True):
     answers = []
     for row in _list(rows, 18):
         _object(row, ANSWER["required"])
@@ -397,7 +397,7 @@ def _answers(rows, requirements, ledger, context):
                 if topic != "creative_recommendation" or not any(
                     ledger.sources[source].source == "ads" and source in ledger.creatives for source in ids
                 ):
-                    raise ValueError("this Stage 5 requirement may need a service deferral")
+                    raise ValueError(f"answer {index}: use requires_stage5 with empty source_ids and fact_paths")
             routes = _ROUTES.get(topic, ())
             host_supported = (ledger.rollout is not None and topic in _STAGE4 and
                               set(ids).intersection(ref.source_id for ref in ledger.rollout.sources()))
@@ -405,7 +405,7 @@ def _answers(rows, requirements, ledger, context):
                 preview.result.tool in routes and set(ids).intersection(preview.data["source_ids"])
                 for preview in ledger.previews.values()
             ):
-                raise ValueError("answered requirement needs relevant evidence")
+                raise ValueError(f"answer {index} needs relevant evidence or must be unsupported")
         paths = _string_array(row["fact_paths"], 10)
         if len(set(paths)) != len(paths):
             raise ValueError("duplicated fact path")
@@ -421,7 +421,7 @@ def _answers(rows, requirements, ledger, context):
         except ValueError as error:
             raise ValueError(f"answer {index} summary: {error}") from None
         answers.append(Answer(index, status, summary, ids, paths))
-    if sorted(item.requirement for item in answers) != list(range(1, len(requirements) + 1)):
+    if complete and sorted(item.requirement for item in answers) != list(range(1, len(requirements) + 1)):
         raise ValueError("answer every interpreted requirement exactly once")
     return tuple(sorted(answers, key=lambda answer: answer.requirement))
 
@@ -532,7 +532,7 @@ def _copy(rows, ledger, context):
         element = _text(row["element"], 20)
         reference = _text(row["reference"], 320)
         if ad is None or element not in ("copy", "headline", "cta") or reference not in (getattr(ad, element) or ""):
-            raise ValueError("creative reference must be an exact retrieved catalog excerpt")
+            raise ValueError("Use [] or cite verbatim retrieved copy, headline or CTA")
         output.append({"ad_variant_id": ad.ad_id, "element": element, "reference": reference,
                        "proposed_change": _prose(row["proposed_change"], (ad.ad_id,), context)})
     return tuple(output)
@@ -562,6 +562,74 @@ def validate_draft(obj, requirements, ledger, context) -> tuple[Draft | None, di
     ) and not passed["analyzed_comparisons"]:
         errors["analyzed_comparisons"] = "answered completed comparisons require a published finding"
     return (None, errors) if errors else (Draft(*passed.values()), {})
+
+
+def salvage_stage5_draft(proposed, requirements, ledger, context):
+    """Preserve verified draft claims and mark unrecoverable claims explicitly."""
+    if type(proposed) is not dict or not isinstance(proposed.get("answers"), list):
+        return None, ()
+    recovered = {}
+    duplicates = set()
+    for row in proposed["answers"]:
+        if type(row) is not dict or type(index := row.get("requirement")) is not int:
+            continue
+        if not 1 <= index <= len(requirements):
+            continue
+        if index in recovered:
+            duplicates.add(index)
+            continue
+        try:
+            _answers([row], requirements, ledger, context, complete=False)
+        except (TypeError, ValueError):
+            continue
+        recovered[index] = row
+    for index in duplicates:
+        recovered.pop(index, None)
+    if not recovered and (
+        not any(type(row) is dict and type(row.get("requirement")) is int
+                and 1 <= row["requirement"] <= len(requirements) for row in proposed["answers"])
+        or not any(preview.result.tool != ToolName.REQUEST for preview in ledger.previews.values())
+    ):
+        return None, ()
+    sections = {}
+    for field, check in (
+        ("decision_metrics", lambda rows: _metrics(rows, ledger)),
+        ("excluded_candidates", lambda rows: _exclusions(rows, ledger)),
+        ("analyzed_comparisons", lambda rows: _comparisons(rows, ledger)),
+        ("copy_recommendations", lambda rows: _copy(rows, ledger, context)),
+    ):
+        original = proposed.get(field)
+        try:
+            check(original)
+        except (TypeError, ValueError):
+            original = []
+        sections[field] = original
+    if not sections["analyzed_comparisons"] and any(r.topic == "observed_comparison" for r in requirements):
+        for identifier in ledger.comparisons:
+            try:
+                _comparisons([identifier], ledger)
+            except ValueError:
+                continue
+            sections["analyzed_comparisons"].append(identifier)
+    omitted = set()
+    rows = []
+    for index, requirement in enumerate(requirements, 1):
+        answer = recovered.get(index)
+        if answer is not None and not (
+            requirement.topic == "observed_comparison" and answer["status"] == Resolution.ANSWERED
+            and not sections["analyzed_comparisons"]
+        ):
+            rows.append(answer)
+            continue
+        status = Resolution.STAGE5 if requirement.topic in _STAGE5 else Resolution.UNSUPPORTED
+        rows.append({"requirement": index, "status": status, "source_ids": [], "fact_paths": [],
+                     "summary": "The submitted claim could not be verified from the retrieved evidence."})
+        if not ledger.host_answers(requirement.topic):
+            omitted.add(index)
+    repaired, errors = validate_draft({**sections, "answers": rows}, requirements, ledger, context)
+    if errors:
+        return None, ()
+    return repaired, tuple(sorted(omitted))
 
 
 def _describe_view(view) -> str:

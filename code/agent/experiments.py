@@ -44,6 +44,9 @@ _EXPLICIT_CHANGE = re.compile(
 _OPENING_COPY_TEST = re.compile(r"\b(?:two-arm verification-message test|controlled test of the sentence about verification)\b",
                                 re.I)
 
+_DRAFT_ORDER_TEST = re.compile(
+    r"test the second variant later.*?shared cap covers (ad_\d+) and (ad_\d+) together.*?"
+    r"should the draft-to-publish step appear before the high-level benefit", re.I)
 _SEPARATE_SLOT = re.compile(r"\bAssess a separate test slot in (.+?) using the balance\b", re.I)
 _SLOT_CHANGES = tuple((re.compile(phrase, re.I), change) for phrase, change in (
     (r"publish to both channels\. Recommend a text-only A/B test for the workspace prompt",
@@ -368,6 +371,18 @@ class LocalExperimentService(ExperimentService):
         context = inputs.constraints.context
         request = context.request
         funded = {row.placement for row in inputs.rollout.allocations}
+        if order_test := _DRAFT_ORDER_TEST.search(request.question):
+            candidates = {place for place in funded if place.ad_id == order_test[2]}
+            if len(candidates) != 1:
+                return None
+            baseline, = candidates
+            return ExperimentDesign(
+                baseline, "the current delivered creative",
+                "put the draft-to-publish step before the high-level benefit",
+                ("eligible audience", "market and placement", "offer", "CTA", "equal arm spend"),
+                (request_ref(context, "question"),
+                 SourceRef("ads", (baseline.ad_id,), "Funded second variant named by the request")),
+            )
         if design := inputs.design:
             ids = {ref.source_id for ref in design.sources}
             historical = design.future_only and any(

@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 from subprocess import DEVNULL, PIPE, SubprocessError, run
 from tempfile import NamedTemporaryFile, TemporaryDirectory
+from threading import Lock
 from time import monotonic
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -20,7 +21,7 @@ from urllib.request import Request, build_opener
 from .config import load_environment
 from .media import AssetDescriptor, OriginalWindow
 from .provenance import SourceRef, exact_json
-from .provider import DEFAULT_GEMINI_MODEL, ModelError, TokenUsage, parse_json
+from .provider import DEFAULT_GEMINI_MODEL, ModelError, TokenUsage, _NoRedirect, parse_json
 from .services import Observation
 
 _ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models"
@@ -123,6 +124,7 @@ class MediaObservationCache:
     def __init__(self, cache_path: Path | None = None) -> None:
         self._path = Path(cache_path).resolve() if cache_path is not None else None
         self._entries: dict[str, list[dict[str, Any]]] = {}
+        self._write_lock = Lock()
         self.hits = 0
         self.misses = 0
         if self._path is not None and self._path.exists():
@@ -167,29 +169,30 @@ class MediaObservationCache:
 
     def put(self, key: AssetCacheKey, observations: tuple[CachedObservation, ...]) -> None:
         digest = key.key_string()
-        self._entries[digest] = [
-            {
-                "detail": obs.detail,
-                "method": obs.method,
-                "original_timestamp_ms": obs.original_timestamp_ms,
-                "normalized_box": list(obs.normalized_box) if obs.normalized_box is not None else None,
-            }
-            for obs in observations
-        ]
-        if self._path is not None:
-            tmp = None
-            try:
-                self._path.parent.mkdir(parents=True, exist_ok=True)
-                with NamedTemporaryFile(dir=self._path.parent, mode="w", encoding="utf-8", delete=False) as file:
-                    tmp = Path(file.name)
-                    json.dump(self._entries, file, separators=(",", ":"), sort_keys=True)
-                tmp.replace(self._path)
-            except OSError:
-                if tmp is not None:
-                    try:
-                        tmp.unlink(missing_ok=True)
-                    except OSError:
-                        pass
+        with self._write_lock:
+            self._entries[digest] = [
+                {
+                    "detail": obs.detail,
+                    "method": obs.method,
+                    "original_timestamp_ms": obs.original_timestamp_ms,
+                    "normalized_box": list(obs.normalized_box) if obs.normalized_box is not None else None,
+                }
+                for obs in observations
+            ]
+            if self._path is not None:
+                tmp = None
+                try:
+                    self._path.parent.mkdir(parents=True, exist_ok=True)
+                    with NamedTemporaryFile(dir=self._path.parent, mode="w", encoding="utf-8", delete=False) as file:
+                        tmp = Path(file.name)
+                        json.dump(self._entries, file, separators=(",", ":"), sort_keys=True)
+                    tmp.replace(self._path)
+                except OSError:
+                    if tmp is not None:
+                        try:
+                            tmp.unlink(missing_ok=True)
+                        except OSError:
+                            pass
 
 
 @dataclass(frozen=True)
@@ -267,6 +270,12 @@ def _video_clip(media: bytes, window: OriginalWindow, timeout: float) -> bytes:
     if len(result.stdout) < 12 or len(result.stdout) >= _MAX_INLINE_BYTES or b"mdat" not in result.stdout:
         raise ModelError("video_window_unavailable")
     return result.stdout
+
+
+class _ReportedMediaError(ModelError):
+    def __init__(self, code, usage, response_id, response_model):
+        super().__init__(code)
+        self.metadata = usage, response_id, response_model
 
 
 class GeminiMultimodalClient:
@@ -350,6 +359,8 @@ class GeminiMultimodalClient:
                 return observations, usage
             except ModelError as exc:
                 last_error = str(exc)
+                if isinstance(exc, _ReportedMediaError):
+                    usage, response_id, response_model = exc.metadata
                 self.calls.append(MultimodalCallStats(
                     self.model, round((monotonic() - started) * 1000), usage, False,
                     response_id, response_model, last_error,
@@ -364,7 +375,7 @@ class GeminiMultimodalClient:
             return self._transport(url, headers, payload, self._timeout)
         body = exact_json(payload).encode("utf-8")
         req = Request(url, data=body, headers=headers, method="POST")
-        opener = build_opener()
+        opener = build_opener(_NoRedirect)
         try:
             with opener.open(req, timeout=self._timeout) as resp:
                 raw = resp.read(_MAX_RESPONSE_BYTES + 1)
@@ -399,30 +410,34 @@ class GeminiMultimodalClient:
                 )
             except (TypeError, ValueError):
                 raise ModelError("malformed_provider_usage") from None
-        candidates = data.get("candidates")
-        if not isinstance(candidates, list) or len(candidates) != 1:
-            raise ModelError("malformed_provider_json")
-        candidate = candidates[0]
-        if not isinstance(candidate, Mapping) or not isinstance(candidate.get("content"), Mapping):
-            raise ModelError("malformed_provider_json")
-        if candidate.get("finishReason") not in ("STOP", None):
-            raise ModelError("provider_completion_unavailable")
-        parts = candidate.get("content", {}).get("parts", [])
-        if not isinstance(parts, list):
-            raise ModelError("malformed_provider_json")
-        text = "".join(p["text"] for p in parts if isinstance(p, Mapping) and isinstance(p.get("text"), str)
-                       and not p.get("thought"))
-        try:
-            body = parse_json(text)
-        except ValueError:
-            raise ModelError("malformed_observation_json") from None
-        if not isinstance(body, Mapping) or not isinstance(body.get("observations"), list):
-            raise ModelError("malformed_observation_schema")
         identifiers = []
         for key in ("responseId", "modelVersion"):
             value = data.get(key)
             identifiers.append(value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,200}", value)
                                else None)
+
+        def reported(code):
+            return _ReportedMediaError(code, usage, *identifiers)
+
+        candidates = data.get("candidates")
+        if not isinstance(candidates, list) or len(candidates) != 1:
+            raise reported("malformed_provider_json")
+        candidate = candidates[0]
+        if not isinstance(candidate, Mapping) or not isinstance(candidate.get("content"), Mapping):
+            raise reported("malformed_provider_json")
+        if candidate.get("finishReason") not in ("STOP", None):
+            raise reported("provider_completion_unavailable")
+        parts = candidate.get("content", {}).get("parts", [])
+        if not isinstance(parts, list):
+            raise reported("malformed_provider_json")
+        text = "".join(p["text"] for p in parts if isinstance(p, Mapping) and isinstance(p.get("text"), str)
+                       and not p.get("thought"))
+        try:
+            body = parse_json(text)
+        except ValueError:
+            raise reported("malformed_observation_json") from None
+        if not isinstance(body, Mapping) or not isinstance(body.get("observations"), list):
+            raise reported("malformed_observation_schema")
         return dict(body), usage, *identifiers
 
     @staticmethod
