@@ -29,7 +29,7 @@ Build your agent and evaluator in `code/`. Use the Python starter files or anoth
 - Generate one campaign plan for each request in `dataset/marketing_requests.csv`. Write the generated file to `output.csv` in the repository root.
 - Run your evaluator on the agent traces for the scored requests and include the results in `code.zip`.
 
-The current Stage 3 entry point runs development cases with Python 3.11 or later. Set `OPENAI_API_KEY` in the environment to run against OpenAI.
+The Stage 3 entry point runs development cases with Python 3.11 or later. Copy `.env.example` to the repository root as `.env` and configure the selected provider. Use `FIREWORKS_API_KEY` for Fireworks, `GEMINI_API_KEY` for Gemini or `OPENAI_API_KEY` for OpenAI. Existing process environment variables take precedence. For a bounded Fireworks run, pass `--max-estimated-cost-usd` with your authorized amount. Check your project tier and authorization to send challenge evidence before running live cases.
 
 ```bash
 python3 code/main.py --dataset-root "$PWD/dataset" --case-id case_01 --case-id case_03
