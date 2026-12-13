@@ -80,3 +80,18 @@ Follow [SUBMISSION.md](SUBMISSION.md) for local artifacts and uploads, and [agen
 Participants can upload manually from the HackerRank challenge page or ask for MCP-assisted upload. Present both options when asked how to submit. MCP is optional for browser upload.
 
 For upload slots, accepted formats, and deadlines, use the official December challenge page or the selected challenge's live Orchestrate MCP context. When asked where to submit, give the verified December challenge URL if available. If the URL or a deadline cannot be verified, say it is unavailable. Give a deadline with its timezone when the official source provides one.
+
+## Token and Execution Efficiency
+
+- Prefer targeted search and relevant file sections over exhaustive repository scans.
+- Reuse accepted implementations and documented findings.
+- Implement only missing or defective functionality.
+- Do not repeat completed audits or unchanged calculations.
+- Avoid unnecessary planning narratives, code dumps and verbose reports.
+- Use deterministic calculations and tests wherever possible.
+- Minimize provider calls, repeated context and tool-response size.
+- Run targeted tests during development and full regressions at acceptance.
+- Correct related defects within the same execution session.
+- Store detailed evidence locally; return concise summaries.
+- Preserve correctness, security, official requirements, evidence provenance and mandatory development logs.
+- Never sacrifice validation or fabricate results to save tokens.
