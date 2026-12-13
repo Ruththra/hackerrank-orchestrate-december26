@@ -17,6 +17,10 @@ from .temporal import Availability
 
 
 _BLOCK = re.compile(r"\bWe can run one more \$(\d+(?:\.\d+)?) block\b", re.I)
+_REQUEST_BUDGET_SLOT = re.compile(
+    r"(?:^Which creative earns the next \$(\d+(?:\.\d+)?)\b|"
+    r"(?:^|[.!?]\s+)Where should the next \$(\d+(?:\.\d+)?) go\?)", re.I,
+)
 _OPERATIONS_SPEND = re.compile(
     r"(?P<market>[^.]+) operations cleared up to \$(?P<amount>\d+(?:\.\d+)?) "
     r"of additional spend for this placement and variant\.",
@@ -41,6 +45,10 @@ def usd(amount: int) -> Decimal:
 def term_ref(context, source: TermSource) -> SourceRef:
     if source.source_id.startswith("ad-limit_"):
         return SourceRef("ad_limits", (source.source_id,), source.text, source.reported_on)
+    if source.source_id.startswith("ad_"):
+        return SourceRef("ads", (source.source_id,), source.text)
+    if source.source_id.startswith("media/"):
+        return SourceRef("media", (source.source_id,), source.text)
     field = "budget_usd" if source.source_id.endswith(":budget_usd") else "question"
     ref = request_ref(context, field)
     return SourceRef(ref.source, ref.key, source.text, source.reported_on, field=field)
@@ -148,12 +156,16 @@ def _operations_spend_approval(item) -> bool:
                 and Decimal(approval["amount"]) == selected.max_spend_usd)
 
 
-def _gate(item, packet, excluded, *, signed_projection: bool) -> str | None:
+def _gate(item, packet, excluded, *, signed_projection: bool, request_budget_slot: bool) -> str | None:
     key = Placement(item.scope.scope_id, item.ad_id)
     if key in excluded:
         return "host_withheld"
     spend_approval = item.reasons == ("capacity_unit_unknown",) and _operations_spend_approval(item)
-    if item.scope.eligible is not True or (item.eligibility is not Eligibility.ELIGIBLE and not spend_approval):
+    request_approval = (request_budget_slot and item.reasons == ("spend_ceiling_missing",)
+                        and item.ad_limit.resolution is LimitResolution.ABSENT)
+    if item.scope.eligible is not True or (
+        item.eligibility is not Eligibility.ELIGIBLE and not (spend_approval or request_approval)
+    ):
         return ",".join(item.reasons) or "placement_ineligible"
     if item.ad_limit.resolution not in (LimitResolution.ABSENT, LimitResolution.SELECTED):
         return "ad_limit_unresolved"
@@ -161,7 +173,7 @@ def _gate(item, packet, excluded, *, signed_projection: bool) -> str | None:
         return "ad_limit_outside_authorized_dates"
     if item.ad_limit.resolution is LimitResolution.SELECTED and item.ad_limit.selected is None:
         return "ad_limit_unresolved"
-    if item.local_ceiling_usd is None or item.local_ceiling_usd <= 0:
+    if not request_approval and (item.local_ceiling_usd is None or item.local_ceiling_usd <= 0):
         return "no_verified_local_headroom"
 
     validation = item.validation
@@ -282,7 +294,10 @@ def _choice(item, packet, key, refs, mode, block):
         return None, "invalid_booking_price"
     no_value = outcomes <= 0 or (net is not None and net <= 0)
 
-    upper = 1 if mode != "divisible" else cents(item.local_ceiling_usd)
+    local_ceiling = item.local_ceiling_usd
+    upper = 1 if mode != "divisible" else cents(
+        packet.remaining_budget_usd if local_ceiling is None else local_ceiling
+    )
     if capacity and not _operations_spend_approval(item):
         if capacity.unit != "qualifying outcomes":
             return None, "capacity_to_qualifying_outcomes_unverified"
@@ -405,6 +420,9 @@ def compile_problem(inputs: OptimizationInput) -> Problem:
         raise ValueError("Invalid or unsourced host rollout policy")
 
     question = request.question.casefold()
+    request_slot = _REQUEST_BUDGET_SLOT.search(request.question)
+    request_budget_slot = bool(request_slot and Decimal(request_slot[1] or request_slot[2]) == packet.remaining_budget_usd
+                               and len({x.scope_id for x in packet.scopes if x.eligible is True}) == 1)
     block_match = _BLOCK.search(request.question)
     block = cents(Decimal(block_match[1])) if block_match else None
     mode = "divisible"
@@ -425,16 +443,20 @@ def compile_problem(inputs: OptimizationInput) -> Problem:
         raise ValueError("Signed portfolio model is incomplete")
 
     notes = [f"booking_mode={mode}", f"policy={policy.goal}"]
+    if request_budget_slot:
+        notes.append("single_scope_next_spend_uses_request_budget")
     if mode in {"divisible", "value_block"}:
         notes.append("Historical efficiency is conditional on unchanged eligible delivery and response.")
-    refs = {key: _placement_refs(context, item) + comparison_refs.get(key, ()) + policy.sources
+    refs = {key: _placement_refs(context, item) + comparison_refs.get(key, ()) + policy.sources +
+            ((request_ref(context, "question"), request_ref(context, "budget_usd")) if request_budget_slot else ())
             for key, item in items.items()}
     reasons = {}
     accepted = set()
     choices = []
     assessed = []
     for key, item in sorted(items.items()):
-        reason = _gate(item, packet, policy.excluded_placements, signed_projection=mode == "portfolio")
+        reason = _gate(item, packet, policy.excluded_placements, signed_projection=mode == "portfolio",
+                       request_budget_slot=request_budget_slot and mode == "divisible")
         for group in shared_selections.get(key, ()):
             selected = group.limit.selected
             if (group.limit.resolution is not LimitResolution.SELECTED or selected is None

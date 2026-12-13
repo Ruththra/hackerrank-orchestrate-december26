@@ -342,6 +342,15 @@ class CaseTools:
         """Return cutoff-visible comparison assignments and verified arm cohorts to the host."""
         return self._run.comparisons.retrieve(self._owned)
 
+    def owned_catalog(self):
+        """Return campaign catalog evidence for this case's cutoff-visible deliveries."""
+        delivered = {row.delivery.ad_id for row in self._owned.deliveries}
+        return tuple(ad for ad in self._owned.ads if ad.ad_id in delivered)
+
+    def owned_creative(self, ad_id: str) -> CreativeEvidence:
+        """Resolve the exact delivered asset and its registered intrinsic observations."""
+        return self._run.media.creative(self._owned, ad_id)
+
     def _arguments(self, tool: ToolName, arguments: Mapping[str, object] | None) -> dict[str, int | str]:
         if arguments is None:
             arguments = {}

@@ -176,6 +176,7 @@ class Ledger:
         self.comparisons = {}
         self.creatives = {}
         self.row_sources = {}
+        self.rollout = None
 
     def add(self, key: str, preview: Preview):
         self.previews[key] = preview
@@ -194,6 +195,25 @@ class Ledger:
         if result.tool is ToolName.CONSTRAINTS:
             self.constraints.update((Placement(item.scope.scope_id, item.ad_id), item)
                                     for item in result.data.items)
+
+    def add_rollout(self, execution, requirements):
+        self.rollout = execution
+        self.interpreted_topics = tuple(requirement.topic for requirement in requirements)
+        for ref in execution.sources():
+            self.sources.setdefault(ref.source_id, ref)
+        funded = {entry.placement for entry in execution.result.allocations} if execution.verified else set()
+        for item in execution.inputs.constraints.placements:
+            place = Placement(item.scope.scope_id, item.ad_id)
+            if place in funded and item.validation is not None:
+                self.guards.setdefault(place, item.validation)
+                self.row_sources.setdefault(place, _metric_sources(place, item.validation))
+
+    def host_answers(self, topic):
+        if self.rollout is None:
+            return False
+        return topic in _STAGE4 - {"forecast_uncertainty"} or (
+            topic == "profitability" and bool(self.rollout.result.booking_assessments)
+        ) or (topic == "sensitivity" and self.rollout.tolerance() is not None)
 
     def fact(self, path: str, sources: tuple[str, ...]) -> VerifiedFact:
         root, *parts = path.split(".")
@@ -352,6 +372,13 @@ def _answers(rows, requirements, ledger, context):
         if row["status"] not in tuple(Resolution):
             raise ValueError("unknown answer status")
         status = Resolution(row["status"])
+        if ledger.host_answers(topic):
+            if type(row["summary"]) is not str or type(row["source_ids"]) is not list or type(row["fact_paths"]) is not list:
+                raise ValueError("invalid answer field types")
+            refs = ledger.rollout.preview()["source_ids"]
+            answers.append(Answer(index, Resolution.ANSWERED if ledger.rollout.verified else Resolution.UNSUPPORTED,
+                                  "The host evaluated the rollout against its evidence.", tuple(refs[:2]), ()))
+            continue
         ids = _string_array(row["source_ids"])
         if len(set(ids)) != len(ids) or set(ids) - ledger.sources.keys():
             raise ValueError("answer has duplicate or unauthorized source IDs")
@@ -366,7 +393,9 @@ def _answers(rows, requirements, ledger, context):
                 ):
                     raise ValueError("this Stage 5 requirement may need a service deferral")
             routes = _ROUTES.get(topic, ())
-            if routes and not any(
+            host_supported = (ledger.rollout is not None and topic in _STAGE4 and
+                              set(ids).intersection(ref.source_id for ref in ledger.rollout.sources()))
+            if routes and not host_supported and not any(
                 preview.result.tool in routes and set(ids).intersection(preview.data["source_ids"])
                 for preview in ledger.previews.values()
             ):
@@ -444,7 +473,7 @@ def _metrics(rows, ledger):
     selected = tuple(_placement(item) for item in _list(rows))
     if len(set(selected)) != len(selected) or set(selected) - ledger.guards.keys():
         raise ValueError("metric placement requires unique retrieved guardrail evidence")
-    if ledger.guards and not selected:
+    if ledger.guards and not selected and ledger.rollout is None:
         raise ValueError("select decision-relevant guardrail rows")
     return selected
 
@@ -572,6 +601,8 @@ def materialize(draft: Draft, ledger: Ledger, context: CaseContext) -> Decision:
     cited = {identifier for answer in draft.answers for identifier in answer.source_ids}
     summaries = []
     for answer in draft.answers:
+        if ledger.rollout is not None and ledger.host_answers(ledger.interpreted_topics[answer.requirement - 1]):
+            continue
         summary = answer.summary
         if answer.fact_paths:
             facts = [ledger.fact(path, answer.source_ids).render() for path in answer.fact_paths]
@@ -580,12 +611,20 @@ def materialize(draft: Draft, ledger: Ledger, context: CaseContext) -> Decision:
             summary += f" [{answer.status.value}]"
         summaries.append(summary)
     metrics = []
-    for placement in sorted(draft.metrics):
-        guard = ledger.guards[placement]
-        metrics.append({**placement.published_fields(), "primary": guard.primary.fields(),
-                        "secondary": guard.secondary.fields()})
-        cited.update(ledger.row_sources[placement])
+    rollout = ledger.rollout
+    allocations = rollout.result.allocations if rollout is not None and rollout.verified else ()
+    for placement in sorted(set(draft.metrics) | {row.placement for row in allocations}):
+        guard = ledger.guards.get(placement)
+        projected = rollout.metric_row(placement, guard) if rollout is not None else None
+        if projected is not None:
+            metrics.append(projected)
+        elif guard is not None:
+            metrics.append({**placement.published_fields(), "primary": guard.primary.fields(),
+                            "secondary": guard.secondary.fields()})
+        cited.update(ledger.row_sources.get(placement, ()))
     for placement, reason in draft.exclusions:
+        if rollout is not None:
+            continue
         summaries.append(f"{placement.ad_id} in {placement.scope_id} was excluded for {reason.replace('_', ' ')}.")
         cited.update((placement.ad_id, placement.scope_id))
         if placement in ledger.row_sources:
@@ -609,27 +648,44 @@ def materialize(draft: Draft, ledger: Ledger, context: CaseContext) -> Decision:
                           f"at ${entry['net_per_media_dollar']} net per media dollar")
         summaries.append("Historical order across eligible markets by net contribution per media dollar is "
                          + ", then ".join(ranked) + ".")
+    budget = remaining_budget(context.budget_usd, tuple(row.amount_usd for row in allocations))
+    if rollout is None:
+        summaries.append("Stage 3 leaves the remaining rollout budget unallocated pending budget optimization.")
+    else:
+        cited.update(ref.source_id for ref in rollout.sources())
+        summaries.append(rollout.rationale())
     refs = tuple(ledger.sources[key].evidence_entry() for key in sorted(cited & ledger.sources.keys()))
-    budget = remaining_budget(context.budget_usd, ())
-    summaries.append("Stage 3 leaves the remaining rollout budget unallocated pending budget optimization.")
-    return Decision(context.request.case_id, (), budget, tuple(metrics), draft.copy_recommendations,
+    return Decision(context.request.case_id, allocations, budget, tuple(metrics), draft.copy_recommendations,
                     tuple(_comparison_fields(ledger.comparisons[key]) for key in draft.comparisons),
                     refs, " ".join(summaries))
 
 
 def validate_decision(decision: Decision, ledger: Ledger, context: CaseContext) -> None:
     """Check published Stage 3 fields before returning an output-shaped decision."""
-    if (decision.case_id != context.request.case_id or decision.allocations
+    rollout = ledger.rollout
+    allocations = rollout.result.allocations if rollout is not None and rollout.verified else ()
+    expected_budget = rollout.result.unallocated_usd if rollout is not None and rollout.verified else context.budget_usd
+    if (decision.case_id != context.request.case_id or decision.allocations != allocations
             or not isinstance(decision.unallocated_budget_usd, Decimal)
             or not decision.unallocated_budget_usd.is_finite()
-            or decision.unallocated_budget_usd != context.budget_usd or not decision.rationale.strip()):
-        raise ValueError("Invalid Stage 3 budget, identity or rationale")
+            or decision.unallocated_budget_usd != expected_budget or not decision.rationale.strip()
+            or (rollout is not None and not decision.rationale.endswith(rollout.rationale()))):
+        raise ValueError("Invalid budget, identity or rollout rationale")
     statuses = {"confirmed", "pending", "unavailable", "partial_window", "projected"}
+    placements = set()
     for row in decision.decision_metrics:
         _object(row, ("ad_variant_id", "scope", "primary", "secondary"))
         _object(row["scope"], ("scope_id",))
         place = Placement(row["scope"]["scope_id"], row["ad_variant_id"])
+        if place in placements:
+            raise ValueError("Duplicate published metric placement")
+        placements.add(place)
         expected = ledger.guards.get(place)
+        projection = rollout.metric_row(place, expected) if rollout is not None else None
+        if projection is not None:
+            if row != projection:
+                raise ValueError("Published projection contradicts the verified rollout")
+            continue
         if expected is None:
             raise ValueError("Invalid Stage 3 metric placement")
         for key, fields in (("primary", expected.primary.fields()), ("secondary", expected.secondary.fields())):
@@ -658,6 +714,11 @@ def validate_decision(decision: Decision, ledger: Ledger, context: CaseContext) 
                 or (source.published_on and source.published_on > context.request.as_of)):
             raise ValueError("Invalid published evidence reference")
         cited.add(entry["source_id"])
+    if rollout is not None and (
+        not {item.placement for item in allocations} <= placements
+        or not {ref.source_id for ref in rollout.sources()} <= cited
+    ):
+        raise ValueError("Published rollout is missing metrics or evidence")
     for comparison in decision.comparisons:
         _object(comparison, ("status", "comparison_id", "arms", "varied", "held_fixed", "finding"))
         record = ledger.comparisons.get(comparison["comparison_id"])

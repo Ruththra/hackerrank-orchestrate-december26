@@ -82,11 +82,11 @@ def sum_counts(counts: Sequence[int]) -> int:
     return sum(_count(value) for value in counts)
 
 
-def present(value: Number | Ratio | None) -> Decimal | None:
+def present(value: Number | Ratio | Fraction | None) -> Decimal | None:
     """Round the exact input to hundredths with half-even ties."""
     if value is None:
         return None
-    exact = value.exact if isinstance(value, Ratio) else Fraction(_number(value))
+    exact = value.exact if isinstance(value, Ratio) else value if isinstance(value, Fraction) else Fraction(_number(value))
     cents = round(exact * 100)
     return Decimal((int(cents < 0), tuple(int(digit) for digit in str(abs(cents))), -2))
 

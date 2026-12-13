@@ -11,6 +11,7 @@ from agent.config import load_environment
 from agent.evidence import Database, Dataset, EvidenceError, open_evidence
 from agent.gemini import GeminiModel
 from agent.provider import FireworksModel, ModelError, OpenAIModel, ProviderConfig
+from agent.optimizer import BudgetOptimizer
 from agent.requests import InputMode, load_cases
 from agent.runtime import CaseAgent, Completion, Limits
 from agent.tools import EvidenceTools
@@ -34,6 +35,7 @@ def main(argv: list[str] | None = None) -> int:
     cases.add_argument("--case-id", action="append")
     cases.add_argument("--all-samples", action="store_true")
     parser.add_argument("--trace-jsonl", type=Path, help="Create a new trace file, or write JSONL to stdout by default.")
+    parser.add_argument("--stage3-only", action="store_true", help="Run the historical reasoning-only development path.")
     parser.add_argument("--model-calls", type=int, default=Limits.model_calls)
     parser.add_argument("--corrections", type=int, default=Limits.corrections)
     parser.add_argument("--total-tokens", type=int, default=Limits.total_tokens)
@@ -73,7 +75,8 @@ def main(argv: list[str] | None = None) -> int:
         trace_file = output.open("x", encoding="utf-8", newline="\n") if output else nullcontext(sys.stdout)
         failed = False
         with trace_file as file, open_evidence(dataset) as reader:
-            agent = CaseAgent(EvidenceTools(dataset, reader, registry), model, limits=limits)
+            optimizer = None if args.stage3_only else BudgetOptimizer()
+            agent = CaseAgent(EvidenceTools(dataset, reader, registry), model, limits=limits, optimizer=optimizer)
             for context in contexts:
                 result = agent.run(context)
                 print(result.to_json(), file=file, flush=True)
