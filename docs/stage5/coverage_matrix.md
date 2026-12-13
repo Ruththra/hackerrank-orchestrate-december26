@@ -21,4 +21,7 @@ The [correction record](phase_5_1_corrections.md) adds independent checks for th
 | O | Evidence-grounded creative recommendations & briefs | `creative.py` (`recommend_creatives`, `CreativeRecommendation`, `CreativeBrief`) | `test_creative_compare_and_recommendations` | Passed |
 | R | Safe caching, token optimization, security & recovery | `multimodal.py` (`MediaObservationCache`, `AssetCacheKey`, `_SYSTEM_INSTRUCTION`) | `test_multimodal_inspect_caching_security_and_error_recovery` + live cache hit | Passed |
 | S | Provenance, component tests & live verification | `tests/test_stage5_components.py`, `analysis/outputs/stage5/live_multimodal_verification.json` | 6 Stage 5 component tests + live Gemini 3 Flash runs | Passed |
-| P–Q, T–U | Phase 5.2 integration, 37/500 validation, traces, usage | Deferred to Phase 5.2 | Deferred to Phase 5.2 | Pending Phase 5.2 |
+| Output and native integration | Creative and completed/proposed experiment JSON, owned and peer inspection routes, signed test feasibility, exact allocation horizon | Native scripted integration and CSV field assertions | Verified offline |
+| Creative authorization | Dated clearance rules, exact registered delivery and hash, measured served interval and independent optimization | Scoped media mutation plus 46 prior-hold rechecks | 43 released, three held |
+| End-to-end and efficiency | Cache/deduplication, compact request baseline, scoped CSV, per-tool trace and usage | 37 worked and 500 scored offline checks, paired serialized-message measurement | Live released-asset provider check still pending |
+| Reporting and handoff | [Acceptance](acceptance.md), [Stage 6 handoff](stage6_handoff.md), append-only local transcript | Local evidence and runtime artifacts | Recorded |
