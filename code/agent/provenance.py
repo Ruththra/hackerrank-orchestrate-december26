@@ -7,7 +7,7 @@ from decimal import Decimal
 from enum import Enum
 from fractions import Fraction
 from hashlib import sha256
-import json
+from json.encoder import encode_basestring_ascii
 
 from .relational import DeliveryPrimitives
 from .requests import CaseContext
@@ -56,8 +56,14 @@ def delivery_refs(delivery: DeliveryPrimitives) -> tuple[SourceRef, ...]:
 
 def exact_json(value: object) -> str:
     """Encode only finite, typed JSON values using an exact Decimal number token."""
-    if value is None or isinstance(value, (bool, str)) or type(value) is int:
-        return json.dumps(value, ensure_ascii=True, allow_nan=False)
+    if isinstance(value, str):
+        return encode_basestring_ascii(value)
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if type(value) is int:
+        return str(value)
     if isinstance(value, Decimal):
         if not value.is_finite():
             raise ValueError("Tool JSON requires finite numbers")
@@ -74,7 +80,8 @@ def exact_json(value: object) -> str:
     if isinstance(value, Mapping):
         if not all(isinstance(key, str) for key in value):
             raise ValueError("Tool JSON requires string object keys")
-        return "{" + ",".join(f"{exact_json(key)}:{exact_json(value[key])}" for key in sorted(value)) + "}"
+        return "{" + ",".join(f"{encode_basestring_ascii(key)}:{exact_json(value[key])}"
+                              for key in sorted(value)) + "}"
     if isinstance(value, (tuple, list)):
         return "[" + ",".join(exact_json(item) for item in value) + "]"
     raise TypeError(f"Unsupported tool JSON type: {type(value).__name__}")

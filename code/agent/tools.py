@@ -573,10 +573,19 @@ class CaseTools:
                      if _matches(args, delivery_id=row.delivery.delivery_id, ad_id=row.delivery.ad_id))
         if not rows:
             raise _Rejected(ErrorCode.OUTSIDE_CASE, "Creative is outside the visible delivery set")
+        constraints = None
+        clearance_issue = None
+        if owned:
+            try:
+                constraints = self._visible_constraints
+            except EvidenceError as error:
+                clearance_issue = error.code.value
         item = self._run.media.creative(
             evidence, args["ad_id"], delivery_id=args.get("delivery_id"),
-            constraints=self._visible_constraints if owned else None,
+            constraints=constraints,
         )
+        if clearance_issue:
+            item = replace(item, clearance_issue=clearance_issue)
         refs = [ref for row in rows for ref in delivery_refs(row.delivery)]
         refs.extend(_asset_refs(item))
         refs.extend(SourceRef("ad_limits", (version.source.source_id,), "Visible creative clearance terms",

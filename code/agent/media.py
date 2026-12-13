@@ -70,6 +70,7 @@ class CreativeEvidence:
     assets: tuple[AssetDescriptor, ...]
     deliveries: tuple[CreativeDelivery, ...]
     request_conditions: tuple[TermSource, ...]
+    clearance_issue: str | None = None
 
 
 @dataclass(frozen=True)
