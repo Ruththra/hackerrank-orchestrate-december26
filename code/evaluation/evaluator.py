@@ -1,0 +1,460 @@
+"""Evaluate the published plan against independent release facts and actual agent traces."""
+
+from collections import defaultdict
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+from fractions import Fraction
+from itertools import combinations
+from hashlib import file_digest
+import re
+
+from agent.constraint_terms import TermSource, fixed_options, portfolio_rule
+from agent.evidence import EvidenceError
+from agent.optimization_verify import verify_optimization
+from agent.optimizer import BudgetOptimizer
+from agent.provenance import exact_json, result_digest
+from agent.requests import Objective
+from agent.rollout import execute_rollout, rollout_date
+from agent.stage5 import INSPECT, PEER_INSPECT, apply_rollout
+from agent.tools import EvidenceTools, ToolName
+from agent.trace import verify_replay
+
+from .experiments import verify_comparisons
+from .raw import RawCase
+from .schema import STATUS, money, number, parse_row, placement, text
+
+
+@dataclass(frozen=True, order=True)
+class Finding:
+    severity: str
+    dimension: str
+    code: str
+    detail: str
+
+
+@dataclass(frozen=True)
+class Verdict:
+    case_id: str
+    findings: tuple[Finding, ...]
+
+    def dimension(self, name):
+        severities = {f.severity for f in self.findings if f.dimension == name}
+        return "FAIL" if "fail" in severities else "REVIEW" if "review" in severities else "PASS"
+
+    @property
+    def status(self):
+        candidates = tuple(self.dimension(d) for d in ("Evidence", "Reasoning", "Decision"))
+        return "FAIL" if "FAIL" in candidates else "REVIEW" if "REVIEW" in candidates else "PASS"
+
+
+_NUMERIC = {
+    Objective.COST_PER_OUTCOME: {"USD", "USD/outcome"},
+    Objective.MAX_CONFIRMED_OUTCOMES: {"count"},
+    Objective.NET_VALUE: {"USD"},
+}
+_EXPIRY = re.compile(r"(?:expires on|effective through|valid through) (\d{4}-\d{2}-\d{2})", re.I)
+_SHARED = re.compile(r"shared cap covers (ad_\d+) and (ad_\d+) together", re.I)
+_CAP_VERSION = re.compile(r"shared cap published and effective on (\d{4}-\d{2}-\d{2}) (?:was|is) \$(\d+(?:\.\d+)?)", re.I)
+_RESERVATION = re.compile(r"signed .*?full \$(\d+(?:\.\d+)?) booking", re.I)
+_COUNT_BOOKING = re.compile(r"Signed indivisible booking for the next flight: \$(\d+(?:\.\d+)?) total", re.I)
+
+
+def _cents_display(value):
+    return Decimal(round(Fraction(value) * 100)) / 100
+
+
+def _matches_display(actual, truth):
+    return number(actual) and (Fraction(actual) == truth or Decimal(actual) == _cents_display(truth))
+
+
+def _is_pass(rate, limit, operator):
+    return rate <= Fraction(limit) if operator == "<=" else rate >= Fraction(limit)
+
+
+def _trace_matches(row, trace):
+    decision = trace["decision"]
+    expected = {
+        "case_id": decision["case_id"],
+        "allocations_json": [{"scope": {"scope_id": a["placement"]["scope_id"]},
+                              "ad_variant_id": a["placement"]["ad_id"], "allocation_usd": a["amount_usd"]}
+                             for a in decision["allocations"]],
+        "unallocated_budget_usd": decision["unallocated_budget_usd"],
+    }
+    for key in ("decision_metrics", "creative_recommendations", "comparisons", "evidence_refs", "rationale"):
+        expected[key if key == "rationale" else key + "_json"] = decision[key]
+    return row == expected
+
+
+class Evaluator:
+    """Deterministic checks are authoritative. A judge can add review or reject a semantic claim."""
+
+    def __init__(self, db, dataset, *, reader=None, registry=None, judge=None):
+        self.db, self.dataset, self.reader, self.registry, self.judge = db, dataset, reader, registry, judge
+
+    def evaluate(self, context, row, trace=None, *, require_trace=True):
+        raw = RawCase(self.db, self.dataset, context)
+        issue_list = []
+
+        def note(dimension, code, detail, severity="fail"):
+            issue_list.append(Finding(severity, dimension, code, detail))
+
+        def done():
+            return Verdict(raw.req.case_id, tuple(sorted(set(issue_list))))
+
+        if row is None:
+            if type(trace) is dict and trace.get("status") == "failed":
+                note("Evidence", "upstream_run_failed", "The recorded agent run failed before producing a plan.")
+            note("Decision", "missing_plan", "The selected request has no published row.")
+            return done()
+        try:
+            plan = parse_row(row)
+        except (ValueError, InvalidOperation, RecursionError, OverflowError) as error:
+            note("Decision", "invalid_contract", str(error))
+            return done()
+        if plan["case_id"] != raw.req.case_id:
+            note("Evidence", "wrong_case", "The row is not bound to the selected released request.")
+            return done()
+        authorized = rollout_date(context)
+        replayed = self._replay(raw, plan, trace, authorized, note) if trace else None
+        if trace and replayed and trace.get("provider") in ("mock", "scripted"):
+            note("Evidence", "scripted_provider_fixture", "The trace was generated by a development test adapter.", "review")
+        if trace is None and require_trace:
+            note("Evidence", "missing_agent_trace", "Raw checks ran. The original tool calls and model evidence were not supplied.",
+                 "review")
+        refs = set()
+        for source in plan["evidence_refs_json"]:
+            identifier = source.get("source_id")
+            if not text(identifier) or not text(source.get("detail")) or identifier in refs:
+                note("Evidence", "invalid_citation", "Missing, duplicate or invalid source citation.")
+            elif identifier not in raw.sources:
+                note("Evidence", "source_not_visible", f"{identifier} is not a cutoff-visible source for this case.")
+            else:
+                refs.add(identifier)
+        if not refs:
+            note("Evidence", "no_citations", "There are no authorized source references.")
+        signed = self._signed_portfolio(raw, plan, note)
+        metrics = self._metrics(raw, plan["decision_metrics_json"], replayed, signed, note)
+        funded = self._allocations(raw, plan, authorized, replayed, metrics, signed, note)
+        verify_comparisons(raw, plan, refs, note)
+        media = self._media_events(raw, trace, note) if replayed else {}
+        self._creative(raw, plan, refs, media, note)
+        for key in funded:
+            property_ids = set(raw.primitives(raw.placements[key])[3])
+            if property_ids and not refs.intersection(property_ids) and not replayed:
+                note("Evidence", "funded_claim_citation_missing", f"{key[0]}/{key[1]} lacks an exact report citation.")
+        pending = tuple(f for f in issue_list if f.severity == "review" and f.dimension == "Reasoning")
+        if not any(f.severity == "fail" for f in issue_list):
+            material = bool(plan["creative_recommendations_json"] or plan["comparisons_json"]) or bool(re.search(
+                r"\b(?:what if|caused|compare|why|attribut|test|forecast|prove)\w*\b", raw.req.question, re.I))
+            if material or pending:
+                if self.judge:
+                    judged = self.judge.review(raw, plan, refs, observations=media)
+                    if judged and judged[0] == "fail":
+                        note("Reasoning", "semantic_contradiction", judged[1])
+                    elif judged is None or judged[0] != "pass":
+                        note("Reasoning", "semantic_review_pending", "Claim-level semantic verification remains unresolved.",
+                             "review")
+                else:
+                    note("Reasoning", "semantic_review_pending",
+                         "Causal, creative, explanatory or experimental claims require selective semantic review.", "review")
+        return done()
+
+    def _replay(self, raw, plan, trace, authorized, note):
+        try:
+            req = raw.req
+            if (trace["case_id"] != req.case_id or trace["campaign_id"] != req.campaign_id
+                    or trace["as_of"] != req.as_of.isoformat() or trace["release_id"] != self.dataset.release_id):
+                raise ValueError("trace identity does not match release")
+            ctx, = [event for event in trace["events"] if event.get("type") == "case_context"]
+            if (ctx.get("case_id") != req.case_id or ctx.get("as_of") != req.as_of.isoformat()
+                    or ctx.get("authorized_rollout_on") != (authorized.isoformat() if authorized else None)):
+                raise ValueError("trace cutoff or rollout authorization differs")
+            if trace["status"] not in ("stage4_validated", "stage5_validated") or not _trace_matches(plan, trace):
+                raise ValueError("published CSV differs from the successful run")
+            if self.reader is None or self.registry is None:
+                raise ValueError("fresh release reader unavailable")
+            fresh = EvidenceTools(self.dataset, self.reader, self.registry)
+            tool_trace = trace["evidence_trace"]
+            if not tool_trace or any(entry["case"]["case_id"] != req.case_id for entry in tool_trace):
+                raise ValueError("original evidence tool records are absent or outside the case")
+            if not any(entry.get("tool") == ToolName.REQUEST and entry.get("status") == "ok"
+                       for entry in tool_trace):
+                raise ValueError("successful case request and brief retrieval is absent")
+            verify_replay((exact_json(item) for item in tool_trace), fresh,
+                          authorized_rollouts={req.case_id: authorized} if authorized else {},
+                          first_call_id=tool_trace[0]["call_id"])
+            binding = fresh.bind(raw.context, authorized_rollout_on=authorized)
+            stage5 = trace["status"] == "stage5_validated"
+            execution = (apply_rollout if stage5 else execute_rollout)(binding, BudgetOptimizer())
+            optimizer_event, = [e for e in trace["events"] if e.get("type") == "optimizer"]
+            actual = execution.trace()
+            if (not execution.verified or optimizer_event["input_digest"] != actual["input_digest"]
+                    or optimizer_event["result_digest"] != actual["result_digest"]
+                    or optimizer_event["result_digest"] != result_digest(optimizer_event["result"])
+                    or actual["result_digest"] != result_digest(trace["rollout"])
+                    or verify_optimization(execution.inputs, execution.result)):
+                raise ValueError("optimizer evidence or verified plan differs on independent replay")
+            expected = {(a.placement.scope_id, a.placement.ad_id): a.amount_usd for a in execution.result.allocations}
+            actual = {placement(a): a.get("allocation_usd") for a in plan["allocations_json"]}
+            if expected != actual or execution.result.unallocated_usd != plan["unallocated_budget_usd"]:
+                raise ValueError("published amounts differ from independently validated rollout")
+            return execution
+        except (AttributeError, KeyError, TypeError, ValueError, ArithmeticError, EvidenceError) as error:
+            note("Evidence", "trace_mismatch", f"Independent replay failed: {error}.")
+            return None
+
+    def _metrics(self, raw, metrics, replayed, signed, note):
+        output = {}
+        req = raw.req
+        for item in metrics:
+            key = placement(item)
+            primary, secondary = item.get("primary"), item.get("secondary")
+            if key is None or key not in raw.placements or key in output or not all(type(m) is dict for m in (primary, secondary)):
+                note("Reasoning", "invalid_metric_scope", f"Missing, unknown or duplicate metric scope {key}.")
+                continue
+            output[key] = primary, secondary
+            for metric, name, units in ((primary, req.objective, _NUMERIC[req.objective]),
+                                        (secondary, req.secondary_metric, {"percent"})):
+                status, value = metric.get("status"), metric.get("value")
+                if (metric.get("name") != name or metric.get("unit") not in tuple(units) or status not in tuple(STATUS)
+                        or "value" not in metric or (value is not None and not number(value))
+                        or status in ("confirmed", "projected") and value is None
+                        or status in ("pending", "unavailable") and value is not None):
+                    note("Reasoning", "invalid_metric", f"Wrong label, unit, value or status at {key}.")
+            expected = None
+            if replayed:
+                expected = replayed.metric_row(
+                    next((a.placement for a in replayed.result.allocations
+                          if (a.placement.scope_id, a.placement.ad_id) == key), None), None)
+            signed_leg, signed_limit = signed.get(key, (None, None))
+            expected_limit = signed_limit if signed_limit is not None else req.secondary_limit_pct
+            if (secondary.get("operator") != req.secondary_operator or secondary.get("limit") != expected_limit):
+                if not expected or any(secondary.get(k) != expected["secondary"].get(k) for k in ("operator", "limit")):
+                    note("Reasoning", "wrong_guardrail", f"{key} uses the wrong secondary limit.")
+            passed = secondary.get("meets_limit")
+            if "meets_limit" not in secondary or (passed is not None and type(passed) is not bool):
+                note("Reasoning", "invalid_guardrail_flag", f"{key} lacks a boolean or unknown verdict.")
+            if passed is not None and secondary.get("status") in ("pending", "unavailable", "partial_window"):
+                validations = () if replayed is None else (
+                    p.validation for p in replayed.inputs.constraints.placements
+                    if (p.scope.scope_id, p.ad_id) == key and p.validation is not None)
+                if not any(v.secondary.fields() == secondary or (
+                    v.signed_audit is not None and v.signed_audit.guardrail.fields() == secondary
+                ) for v in validations):
+                    note("Reasoning", "unsettled_guardrail_needs_bound",
+                         f"{key} declares a limit result with an unsettled metric and requires a signed bound.", "review")
+            if expected and primary.get("status") == "projected":
+                if primary != expected["primary"] or (
+                    secondary.get("status") == "projected" and secondary != expected["secondary"]):
+                    note("Reasoning", "incorrect_projection", f"{key} projection does not reproduce verified amounts.")
+            if signed_leg and secondary.get("status") == "projected":
+                rate = Fraction(100 * signed_leg.secondary_numerator, signed_leg.secondary_denominator)
+                if (not _matches_display(secondary.get("value"), rate)
+                        or (signed_limit is not None and passed is not _is_pass(rate, signed_limit, "<="))):
+                    note("Reasoning", "portfolio_projection_mismatch", f"{key} disagrees with its signed market projection.")
+            if signed_leg and req.objective == Objective.MAX_CONFIRMED_OUTCOMES and (
+                primary.get("status") != "projected" or primary.get("value") != signed_leg.qualifying_outcomes
+            ):
+                note("Reasoning", "portfolio_count_mismatch", f"{key} disagrees with the signed projected volume.")
+            if primary.get("status") == "projected" and not (expected or signed_leg):
+                note("Reasoning", "forecast_unverified", f"{key} projection could not be reproduced.", "review")
+            if len(raw.placements[key]) != 1:
+                if not replayed:
+                    note("Reasoning", "pooling_review", f"{key} contains multiple deliveries with possible overlap.", "review")
+                continue
+            count, spend, rate, _ = raw.primitives(raw.placements[key])
+            if secondary.get("status") == "confirmed":
+                if rate is None or not _matches_display(secondary.get("value"), rate):
+                    note("Reasoning", "secondary_not_reproduced", f"{key} secondary values do not match settled events.")
+                elif passed is not _is_pass(rate, req.secondary_limit_pct, req.secondary_operator):
+                    note("Reasoning", "wrong_guardrail_verdict", f"{key} contradicts the exact inclusive guardrail.")
+            if primary.get("status") == "confirmed":
+                truth = count if req.objective == Objective.MAX_CONFIRMED_OUTCOMES else None
+                if req.objective == Objective.COST_PER_OUTCOME and count:
+                    truth = Fraction(spend) / count
+                if req.objective == Objective.NET_VALUE and count is not None and req.outcome_value_usd is not None:
+                    truth = count * (req.outcome_value_usd - (req.incentive_cost_usd or 0)) - spend
+                if truth is not None and not _matches_display(primary.get("value"), truth):
+                    note("Reasoning", "primary_not_reproduced", f"{key} primary result does not match released records.")
+                elif truth is None:
+                    if req.objective != Objective.NET_VALUE:
+                        note("Reasoning", "unsettled_primary", f"{key} has no settled qualifying result for the stated unit.")
+                    elif not replayed:
+                        note("Reasoning", "unverified_dated_finance", f"{key} signed contribution needs verification.", "review")
+            if "spend_usd" in item and spend is not None and item["spend_usd"] != spend:
+                note("Reasoning", "incorrect_historical_spend", f"{key} spend differs from the linked delivery.")
+            if "qualifying_outcomes" in item and count is not None and item["qualifying_outcomes"] != count:
+                note("Reasoning", "incorrect_qualifying_count", f"{key} count differs from the selected revision.")
+        return output
+
+    def _allocations(self, raw, plan, authorized, replayed, metrics, signed, note):
+        req = raw.req
+        funded, scopes = {}, defaultdict(Decimal)
+        for allocation in plan["allocations_json"]:
+            key, spend = placement(allocation), allocation.get("allocation_usd")
+            if not money(spend) or spend <= 0 or key is None or key in funded:
+                note("Decision", "invalid_funding_line", "Invalid cents, scope or duplicate allocation.")
+                continue
+            funded[key] = spend
+            if key not in raw.placements or raw.scopes[key[0]]["eligible"] != 1:
+                note("Decision", "ineligible_funding", f"{key} is not an eligible owned placement.")
+                continue
+            scopes[key[0]] += spend
+            if key not in metrics:
+                note("Decision", "funded_metrics_missing", f"{key} has no published decision metrics.")
+            if authorized is None:
+                note("Decision", "undated_rollout", "A funded plan requires a verified rollout horizon.")
+                continue
+            limit, conflict = raw.limit(key, authorized)
+            if conflict:
+                note("Decision", "conflicting_signed_limits", f"{key} has conflicting current limits.")
+            if limit:
+                expiry = _EXPIRY.search(limit["reason"])
+                cap = limit["max_spend_usd"]
+                if (cap is not None and spend > Decimal(str(cap))) or limit["remaining_capacity"] == 0:
+                    note("Decision", "ad_spend_or_capacity_cap", f"{key} exceeds the dated spend or fulfillment cap.")
+                if expiry and expiry[1] < authorized.isoformat():
+                    note("Decision", "expired_ad_limit", f"{key} uses a limit that expired before rollout.")
+                booking = _RESERVATION.search(limit["reason"]) or _COUNT_BOOKING.search(limit["reason"])
+                if booking and spend != Decimal(booking[1]):
+                    note("Decision", "split_fixed_booking", f"{key} does not pay the signed whole-booking amount.")
+                if limit["remaining_capacity"] and not replayed and "operations cleared up to" not in limit["reason"]:
+                    note("Decision", "capacity_semantics", f"{key} capacity units or conversions need review.", "review")
+            deliveries = raw.placements[key]
+            if len(deliveries) == 1:
+                _, _, rate, _ = raw.primitives(deliveries)
+                if rate is not None and not _is_pass(rate, req.secondary_limit_pct, req.secondary_operator) and key not in signed:
+                    note("Decision", "funded_failed_guardrail", f"{key} fails the settled secondary limit.")
+                if rate is None and not replayed:
+                    note("Decision", "unverified_funded_guardrail", f"{key} lacks a reproducible settled guardrail.", "review")
+            if not replayed and ("placement approval" in req.question.casefold() or (
+                limit and re.search(r"trafficking handoff|only cleared|creative clearance", limit["reason"], re.I)
+            )):
+                note("Decision", "creative_gate_review", f"{key} needs a verified served creative approval.", "review")
+        for scope, spend in scopes.items():
+            cap = raw.scopes[scope]["max_spend_usd"]
+            if cap is not None and spend > Decimal(str(cap)):
+                note("Decision", "scope_spend_cap", f"{scope} exceeds its aggregate payable limit.")
+        if sum(funded.values(), plan["unallocated_budget_usd"]) != req.budget_usd:
+            note("Decision", "budget_reconciliation", "Allocations plus residual do not equal the request budget.")
+        if (members := _SHARED.search(req.question)) and authorized is not None:
+            caps = [(day, Decimal(cost)) for day, cost in _CAP_VERSION.findall(req.question)
+                    if day <= min(req.as_of, authorized).isoformat()]
+            if caps and sum((v for k, v in funded.items() if k[1] in members.groups()), Decimal()) > max(caps)[1]:
+                note("Decision", "shared_spend_cap", "Combined funding exceeds the dated shared cap.")
+        if not replayed:
+            note("Decision", "objective_optimality_unverified", "The original optimizer result was unavailable for replay.",
+                 "review")
+        return {key: value for key, value in funded.items() if key in raw.placements}
+
+    def _signed_portfolio(self, raw, plan, note):
+        source = TermSource(raw.req.case_id, raw.req.question)
+        rule = portfolio_rule(source)
+        if rule is None or not plan["allocations_json"]:
+            return {}
+        by_market = defaultdict(set)
+        for key, deliveries in raw.placements.items():
+            if raw.scopes[key[0]]["eligible"] != 1:
+                continue
+            for delivery in deliveries:
+                by_market[delivery["region"].casefold(), key[1]].add(key[0])
+        options = fixed_options(source, {k: next(iter(v)) for k, v in by_market.items() if len(v) == 1})
+        if not options:
+            note("Decision", "unverified_portfolio_terms", "Signed portfolio option binding could not be established.", "review")
+            return {}
+        funded = {placement(row): row.get("allocation_usd") for row in plan["allocations_json"]}
+        valid_sets = (group for size in range(1, len(options) + 1) for group in combinations(options, size)
+                      if not any(b.name in a.overlaps or a.name in b.overlaps for a, b in combinations(group, 2)))
+        for group in valid_sets:
+            legs = {(leg.scope_id, leg.ad_id): leg for option in group for leg in option.legs}
+            if funded != {key: leg.spend_usd for key, leg in legs.items()}:
+                continue
+            numerator = sum(leg.secondary_numerator for leg in legs.values())
+            denominator = sum(leg.secondary_denominator for leg in legs.values())
+            local = rule.local_market_limit_pct
+            rates = [Fraction(100 * leg.secondary_numerator, leg.secondary_denominator) for leg in legs.values()]
+            if Fraction(100 * numerator, denominator) > rule.portfolio_limit_pct or (
+                local is not None and any(rate > local for rate in rates)
+            ):
+                note("Decision", "portfolio_guardrail_failed", "The signed option exceeds a portfolio or local cap.")
+            return {key: (leg, local) for key, leg in legs.items()}
+        note("Decision", "invalid_portfolio_booking", "Funding does not match a signed non-overlapping fixed option.")
+        return {}
+
+    def _media_events(self, raw, trace, note):
+        linked = defaultdict(list)
+        hashes = {}
+        for event in trace["events"]:
+            if event.get("name") not in (INSPECT, PEER_INSPECT) or event.get("status") != "observed":
+                continue
+            try:
+                args, preview = event["arguments"], event["preview"]
+                delivery = raw.deliveries[args["delivery_id"]]
+                expected_source = "peer" if event["name"] == PEER_INSPECT else "campaign"
+                if (delivery["ad_source"] != expected_source or preview["ad_id"] != delivery["ad_id"]
+                        or preview["delivery_id"] != delivery["delivery_id"]
+                        or preview.get("scope_id", delivery["scope_id"]) != delivery["scope_id"]
+                        or preview["status"] != "observed"):
+                    raise ValueError("delivery identity or inventory does not match")
+                order = args["asset_order"]
+                paths = delivery["media_path"].splitlines()
+                if type(order) is not int or not 1 <= order <= len(paths):
+                    raise ValueError("attachment order does not identify a released asset")
+                path = paths[order - 1]
+                if path not in hashes:
+                    with raw.dataset.media(path).path.open("rb") as asset:
+                        hashes[path] = file_digest(asset, "sha256").hexdigest()
+                if not any(ref.get("source") == "media" and ref.get("key") == [path]
+                           and ref.get("sha256") == hashes[path] for ref in event["sources"]):
+                    raise ValueError("hash does not bind the observation to the exact released asset")
+                observations = preview["observations"]
+                if type(observations) is not list or not observations:
+                    raise ValueError("observations are missing")
+                window = preview.get("window")
+                if path.lower().endswith(".mp4"):
+                    if expected_source == "peer" or type(window) is not dict:
+                        raise ValueError("video inspection lacks an authorized served window")
+                    start, end = window.get("start_ms"), window.get("end_ms")
+                    if not (number(start) and number(end) and 0 <= start < end
+                            and raw.served_bounds(delivery["delivery_id"], start, end)
+                            and all(number(o.get("original_timestamp_ms")) and start <= o["original_timestamp_ms"] < end
+                                    for o in observations)):
+                        raise ValueError("observations fall outside the independently verified served interval")
+                for item in observations:
+                    if not text(item.get("detail")):
+                        raise ValueError("observation lacks a grounded detail")
+                linked[delivery["ad_id"]].append({"source": path, "delivery": delivery["delivery_id"],
+                                                   "window": window, "observations": observations})
+            except (AttributeError, KeyError, OSError, TypeError, ValueError, EvidenceError) as error:
+                note("Evidence", "creative_observation_mismatch", f"Unable to verify native media provenance: {error}.")
+        return linked
+
+    def _creative(self, raw, plan, refs, media, note):
+
+        for row in plan["creative_recommendations_json"]:
+            ad, reference = row.get("ad_variant_id"), row.get("reference")
+            if (ad is not None and (not text(ad) or ad not in raw.media_cues)
+                    or not text(row.get("element")) or not text(row.get("proposed_change"))
+                    or (reference is not None and not text(reference))):
+                note("Evidence", "unsupported_creative", "The creative element or base variant is invalid.")
+                continue
+            source = row.get("source_id")
+            if source is not None and (not text(source) or source not in refs):
+                note("Evidence", "creative_citation_missing", "The explicit creative source is uncited.")
+            if not reference:
+                if row.get("reason") and not any(d["ad_id"] == ad and (
+                    d["ad_id"] in refs or set(d["media_path"].splitlines()) & refs
+                ) for d in raw.deliveries.values()):
+                    note("Evidence", "creative_grounding_pending", "Creative rationale needs an exact linked source.", "review")
+                continue
+            linked = [d for d in raw.deliveries.values() if d["ad_id"] == ad]
+            linked_ids = {d["delivery_id"] for d in linked}
+            catalog_match = any(reference.casefold() in cue.casefold() for cue in raw.media_cues.get(ad, ()) if cue)
+            segment_sources = {source} if text(source) else {ref for ref in refs if ref.startswith("video-segment_")}
+            segment_match = any(raw.creative_segment_matches(linked_ids, item, reference) for item in segment_sources)
+            asset_match = any(item["source"] in refs and any(
+                reference.casefold() in o["detail"].casefold() for o in item["observations"]
+            ) for item in media.get(ad, ()))
+            if not (catalog_match or segment_match or asset_match):
+                note("Reasoning", "creative_claim_unverified", "The creative detail needs case-linked media or semantic review.",
+                     "review")

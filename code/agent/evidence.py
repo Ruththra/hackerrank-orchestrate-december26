@@ -8,9 +8,21 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
+from hashlib import file_digest, sha256
 from pathlib import Path, PurePosixPath
 import sqlite3
 import stat
+
+
+def release_identity(dataset: "Dataset", *, sample: bool) -> str:
+    """Fingerprint the run's tabular release sources for trace replay."""
+    sources = [*(dataset.database_file(database) for database in Database), *dataset.brief_files(),
+               dataset.request_csv(sample=sample)]
+    digest = sha256()
+    for source in sorted(sources, key=lambda item: item.relative_path):
+        with source.path.open("rb") as stream:
+            digest.update(source.relative_path.encode() + b"\0" + file_digest(stream, "sha256").digest())
+    return "sha256:" + digest.hexdigest()
 
 
 class EvidenceErrorCode(StrEnum):

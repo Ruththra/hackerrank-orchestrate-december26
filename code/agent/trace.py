@@ -35,17 +35,21 @@ def _invalid_number(text):
 
 def verify_replay(
     lines: Iterable[str], run: EvidenceTools, *, authorized_rollouts: Mapping[str, date] | None = None,
+    first_call_id: int = 1,
 ) -> int:
     """Check ordering, identities, sources, arguments and digests using a fresh run.
 
     Rejected pre-dispatch inputs are intentionally redacted. Verify their recorded
     error envelope instead of supplying new arguments that were never dispatched.
+    A case slice may begin after earlier calls in the parent run.
     """
     if run.traces:
         raise ValueError("Replay requires a fresh evidence tool run")
+    if type(first_call_id) is not int or first_call_id < 1:
+        raise ValueError("Invalid first trace call ID")
     bound: dict[str, CaseTools] = {}
     verified = 0
-    for ordinal, line in enumerate(lines, 1):
+    for ordinal, line in enumerate(lines, first_call_id):
         try:
             record = json.loads(line, object_pairs_hook=_unique_object, parse_constant=_invalid_number)
             if type(record["call_id"]) is not int or record["call_id"] != ordinal:

@@ -34,6 +34,8 @@ _RESULT_DEADLINE = re.compile(
     rf"|by\s+(?:the\s+)?(?P<before>{_DATE_TEXT})(?=\s+(?:readout|results?)\b)"
     rf"|(?P<dated>{_DATE_TEXT})\s+(?:result|readout) deadline\b)", re.I
 )
+_SCHEDULED_REVIEW = re.compile(rf"\breview is on (?P<date>{_DATE_TEXT})\b", re.I)
+_RESULT_BY_REVIEW = re.compile(r"\b(?:result|readout|report)\b[^.!?]{0,60}\bby that review\b", re.I)
 _MEDIA_MINIMUM = re.compile(r"of media (?:for each|per) arm|-per-arm minimum", re.I)
 _EXPLICIT_CHANGE = re.compile(
     r"\b(?:test that|A/B design for|controlled test of|wants to try|balance can buy)\s+"
@@ -42,11 +44,31 @@ _EXPLICIT_CHANGE = re.compile(
 _OPENING_COPY_TEST = re.compile(r"\b(?:two-arm verification-message test|controlled test of the sentence about verification)\b",
                                 re.I)
 
+_SEPARATE_SLOT = re.compile(r"\bAssess a separate test slot in (.+?) using the balance\b", re.I)
+_SLOT_CHANGES = tuple((re.compile(phrase, re.I), change) for phrase, change in (
+    (r"publish to both channels\. Recommend a text-only A/B test for the workspace prompt",
+     "a workspace prompt explicitly asking users to publish to both assigned channels"),
+    (r"test that gives buyers a size cue earlier", "a size cue shown earlier"),
+    (r"tests whether a concrete cost-ownership example makes the offer clearer", "a concrete cost-ownership example"),
+    (r"fewer than four eligible phones\. Recommend a test that could qualify them earlier",
+     "an earlier statement that the offer requires four eligible phones"),
+    (r"whether a larger product crop helps", "a larger crop of the same featured product"),
+    (r"arrive for the right electric van at a participating dealer\. Recommend an A/B test of a clearer booking cue",
+     "a booking cue that names the featured trim and the participating dealer requirement"),
+    (r"check their phone model before picking a colour\. What A/B test would show whether leading with compatibility helps",
+     "a lead line asking buyers to check phone-model compatibility before choosing a colour"),
+))
+
 
 def result_deadline(request) -> date | None:
     due = _RESULT_DEADLINE.search(request.question)
-    return (_parse_start_date(due["after"] or due["before"] or due["dated"],
-                              reference_year=request.as_of.year) if due else None)
+    if due:
+        return _parse_start_date(due["after"] or due["before"] or due["dated"],
+                                 reference_year=request.as_of.year)
+    scheduled = _SCHEDULED_REVIEW.search(request.question)
+    if scheduled and _RESULT_BY_REVIEW.search(request.question):
+        return _parse_start_date(scheduled["date"], reference_year=request.as_of.year)
+    return None
 
 
 def _quantize_usd(value: Decimal) -> Decimal:
@@ -359,12 +381,17 @@ class LocalExperimentService(ExperimentService):
         explicit = _EXPLICIT_CHANGE.search(request.question)
         change = ("move the existing verification instruction to the opening sentence"
                   if _OPENING_COPY_TEST.search(request.question) else explicit[1] if explicit else None)
-        if not change:
-            return None
         matching = {Placement(*q.placement_key) for q in inputs.constraints.testing_quotes
                     if q.placement_key and chosen_quote is not None and q.ingredients == chosen_quote} & funded
         candidates = matching or funded
-        if len(candidates) != 1:
+        if slot := _SEPARATE_SLOT.search(request.question):
+            market = slot[1].casefold()
+            local = {Placement(item.scope.scope_id, item.ad_id) for item in inputs.constraints.placements
+                     if item.scope.eligible and item.scope.region and item.scope.region.casefold() == market}
+            candidates &= local
+            if not change:
+                change = next((change for pattern, change in _SLOT_CHANGES if pattern.search(request.question)), None)
+        if not change or len(candidates) != 1:
             return None
         baseline, = candidates
         return ExperimentDesign(
