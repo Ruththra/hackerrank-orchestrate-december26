@@ -194,7 +194,7 @@ def _validate_packet(policy: TemporalPolicy, packet: CaseRelationalEvidence | Pe
 
 def _visible_reports(
     policy: TemporalPolicy,
-    delivery: DeliveryEvidence,
+    delivery: DeliveryPrimitives,
     candidates: tuple[Report, ...],
     report_deliveries: dict[str, str],
 ) -> tuple[Report, ...]:
@@ -278,7 +278,7 @@ def _measurement(report: OutcomeCandidate | SecondaryCandidate) -> object:
 
 
 def _select(
-    policy: TemporalPolicy, delivery: DeliveryEvidence, label: str, reports: tuple[Report, ...]
+    policy: TemporalPolicy, delivery: DeliveryPrimitives, label: str, reports: tuple[Report, ...]
 ) -> SnapshotSelection[Report]:
     if not reports:
         return SnapshotSelection(label, SelectionState.MISSING, "no_applicable_visible_report")
@@ -317,6 +317,16 @@ def _delivery(row: DeliveryEvidence) -> DeliveryPrimitives:
         row.delivery_id, row.scope_id, row.ad_id, row.delivery_date, row.impressions,
         row.clicks, row.interactions, row.video_starts, row.spend_usd,
     )
+
+
+def select_funnel(policy: TemporalPolicy, delivery: DeliveryPrimitives,
+                  candidates: tuple[OutcomeCandidate, ...]) -> tuple[SnapshotSelection[OutcomeCandidate], ...]:
+    """Select one report per event and stage without pooling incompatible counts."""
+    by_measure = defaultdict(list)
+    for candidate in _visible_reports(policy, delivery, candidates, {}):
+        by_measure[candidate.event, candidate.stage].append(candidate)
+    return tuple(_select(policy, delivery, f"{stage}:{event}", tuple(reports))
+                 for (event, stage), reports in sorted(by_measure.items()))
 
 
 def select_owned(policy: TemporalPolicy, packet: CaseRelationalEvidence) -> SelectedCaseEvidence:

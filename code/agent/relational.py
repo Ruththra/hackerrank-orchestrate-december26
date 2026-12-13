@@ -172,6 +172,17 @@ _OWNED_SECONDARY = f"""
 AND r.metric COLLATE BINARY = :secondary_metric
 {_REPORT_ORDER}
 """
+_OWNED_FUNNEL = f"""
+WITH routed AS (
+    SELECT d.delivery_id {_OWNED_ROUTE}
+    AND d.delivery_id COLLATE BINARY = :delivery_id
+    AND a.ad_id COLLATE BINARY = :ad_id
+    AND a.campaign_id COLLATE BINARY = :campaign_id
+    AND a.ad_source COLLATE BINARY = 'campaign'
+)
+{_OUTCOMES}
+{_REPORT_ORDER}
+"""
 _PEER_OUTCOMES = f"{_PEER_CTE} {_OUTCOMES} {_REPORT_ORDER}"
 _PEER_SECONDARY = f"{_PEER_CTE} {_SECONDARY} {_REPORT_ORDER}"
 
@@ -377,6 +388,16 @@ class RelationalEvidenceReader:
             case, rows, scopes, params, "campaign", _OWNED_OUTCOMES, _OWNED_SECONDARY
         )
         return CaseRelationalEvidence(case, scopes, ads, deliveries)
+
+    def funnel(self, case: CaseContext, delivery: DeliveryPrimitives) -> tuple[OutcomeCandidate, ...]:
+        """Read visible funnel and outcome reports for one already bound owned delivery."""
+        self._validate(case)
+        rows = self._reader.query(_OWNED_FUNNEL, {
+            **self._parameters(case), "delivery_id": delivery.delivery_id, "ad_id": delivery.ad_id,
+        })
+        reports = _reports(rows, Database.OUTCOME_REPORTS, {delivery.delivery_id: delivery.delivery_date},
+                           case.request.as_of, _outcome)
+        return tuple(reports.get(delivery.delivery_id, ()))
 
     def peers(self, case: CaseContext) -> PeerEvidence:
         self._validate(case)

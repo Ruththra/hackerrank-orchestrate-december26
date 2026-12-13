@@ -14,7 +14,7 @@ from typing import Generic, TypeVar
 
 from .comparisons import ArmRole, Assignment, ComparisonReader
 from .constraints import ConstraintPacket, ConstraintReader
-from .decision import CaseMetrics, CohortMetrics, MetricComparison, calculate_case
+from .decision import CaseMetrics, CohortMetrics, MetricComparison, MetricState, calculate_case
 from .evidence import Dataset, EvidenceError, EvidenceReader
 from .guardrails import Guardrail, MetricView, PlacementValidation, validate_case
 from .media import AssetStatus, CreativeEvidence, MediaReader
@@ -23,7 +23,7 @@ from .relational import AdEvidence, DeliveryPrimitives, RelationalEvidenceReader
 from .requests import BriefField, CaseContext, CaseRegistry
 from .temporal import (
     DeliverySnapshots, PeerDeliverySnapshots, SelectedCaseEvidence, SelectedPeerEvidence, TemporalPolicy,
-    select_owned, select_peers,
+    select_funnel, select_owned, select_peers,
 )
 
 
@@ -128,6 +128,7 @@ class ArmSummary:
     primary: MetricView | None
     secondary: Guardrail | None
     issues: tuple[str, ...]
+    primitives: Mapping[str, int | Decimal | None]
 
 
 @dataclass(frozen=True)
@@ -198,7 +199,7 @@ class CollectionData:
 _FILTERS = {
     ToolName.OWNED: ("delivery_id",),
     ToolName.PEERS: ("delivery_id",),
-    ToolName.SNAPSHOTS: ("delivery_id",),
+    ToolName.SNAPSHOTS: ("delivery_id", "view"),
     ToolName.METRICS: ("scope_id", "ad_id"),
     ToolName.GUARDRAILS: ("scope_id", "ad_id"),
     ToolName.CONSTRAINTS: ("scope_id", "ad_id", "rollout_on"),
@@ -333,6 +334,10 @@ class CaseTools:
     def _dated_constraints(self) -> ConstraintPacket:
         return self._run.constraints.retrieve(self._owned, self._calculated, rollout_on=self._rollout_on)
 
+    def constraint_packet(self) -> ConstraintPacket:
+        """Return the full typed packet to a host service for this binding."""
+        return self._dated_constraints if self._rollout_on is not None else self._visible_constraints
+
     def _arguments(self, tool: ToolName, arguments: Mapping[str, object] | None) -> dict[str, int | str]:
         if arguments is None:
             arguments = {}
@@ -353,6 +358,9 @@ class CaseTools:
             elif key == "inventory":
                 if type(value) is not str or value not in ("owned", "peer"):
                     raise _Rejected(ErrorCode.INVALID_ARGUMENTS, "Invalid inventory")
+            elif key == "view":
+                if value != "funnel" or "delivery_id" not in arguments:
+                    raise _Rejected(ErrorCode.INVALID_ARGUMENTS, "Funnel view requires a delivery identity")
             elif key == "rollout_on":
                 if type(value) is not str or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
                     raise _Rejected(ErrorCode.INVALID_ARGUMENTS, "Expected an ISO rollout date")
@@ -463,6 +471,18 @@ class CaseTools:
             raise _Rejected(ErrorCode.OUTSIDE_CASE, "Identifier is outside the visible case evidence")
 
     def _snapshots(self, args) -> _Collection:
+        if args.get("view") == "funnel":
+            row = self._by_delivery.get(args["delivery_id"])
+            if row is None:
+                raise _Rejected(ErrorCode.OUTSIDE_CASE, "Funnel requires a case-owned visible delivery")
+            candidates = self._run.relational.funnel(self._context, row.delivery)
+            snapshots = select_funnel(TemporalPolicy(self._context), row.delivery, candidates)
+            return _Collection(tuple(_Item(snapshot, (
+                SourceRef("outcome_reports", (snapshot.selected.report_id,), "Selected funnel report",
+                          snapshot.selected.reported_on),
+            ) if snapshot.selected else ()) for snapshot in snapshots), {
+                "delivery": row.delivery, "qualifying_event": self._context.request.success_event,
+            }, delivery_refs(row.delivery))
         items = tuple(_Item(row, _selected_refs(row)) for row in self._owned.deliveries
                       if _matches(args, delivery_id=row.delivery.delivery_id))
         self._require_match(items, args, "delivery_id")
@@ -556,7 +576,23 @@ class CaseTools:
                     refs.extend(self._performance_refs(arm.performance))
                 else:
                     refs.extend(ref for row in arm.deliveries for ref in _selected_refs(row))
-                arms.append(ArmSummary(arm.arm_id, arm.role, arm.assignments, arm.primary, arm.secondary, arm.issues))
+                primitives = {}
+                if arm.performance is not None:
+                    metrics = arm.performance.metrics
+                    confirmed_outcomes = metrics["max_confirmed_outcomes"]
+                    primitives = {
+                        name: metrics[name].value if metrics[name].state is MetricState.AVAILABLE else None
+                        for name in ("secondary_numerator", "secondary_denominator")
+                    }
+                    primitives["qualifying_outcomes"] = (
+                        confirmed_outcomes.value if confirmed_outcomes.state is MetricState.AVAILABLE else None
+                    )
+                    primitives["outcome_spend_usd"] = (
+                        confirmed_outcomes.coverage.included_spend_usd
+                        if confirmed_outcomes.state is MetricState.AVAILABLE else None
+                    )
+                arms.append(ArmSummary(arm.arm_id, arm.role, arm.assignments, arm.primary, arm.secondary, arm.issues,
+                                       MappingProxyType(primitives)))
             refs.extend(request_ref(self._context, field) for field in
                         ("secondary_metric", "secondary_operator", "secondary_limit_pct"))
             items.append(_Item(
