@@ -12,7 +12,7 @@ from time import perf_counter_ns
 from types import MappingProxyType
 from typing import Generic, TypeVar
 
-from .comparisons import ArmRole, Assignment, ComparisonReader
+from .comparisons import ArmRole, Assignment, ComparisonEvidence, ComparisonReader
 from .constraints import ConstraintPacket, ConstraintReader
 from .decision import CaseMetrics, CohortMetrics, MetricComparison, MetricState, calculate_case
 from .evidence import Dataset, EvidenceError, EvidenceReader
@@ -337,6 +337,10 @@ class CaseTools:
     def constraint_packet(self) -> ConstraintPacket:
         """Return the full typed packet to a host service for this binding."""
         return self._dated_constraints if self._rollout_on is not None else self._visible_constraints
+
+    def comparison_evidence(self) -> tuple[ComparisonEvidence, ...]:
+        """Return cutoff-visible comparison assignments and verified arm cohorts to the host."""
+        return self._run.comparisons.retrieve(self._owned)
 
     def _arguments(self, tool: ToolName, arguments: Mapping[str, object] | None) -> dict[str, int | str]:
         if arguments is None:

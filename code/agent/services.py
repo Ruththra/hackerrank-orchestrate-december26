@@ -2,8 +2,10 @@
 
 from dataclasses import dataclass
 from decimal import Decimal
+from fractions import Fraction
 from typing import Literal, Protocol
 
+from .comparisons import ComparisonEvidence
 from .constraints import ConstraintPacket
 from .evidence import SourceFile
 from .media import AssetDescriptor, OriginalWindow
@@ -45,6 +47,40 @@ class ForecastInput:
 class OptimizationInput:
     constraints: ConstraintPacket
     forecasts: tuple[ForecastInput, ...] = ()
+    policy: "RolloutPolicy | None" = None
+    comparisons: tuple[ComparisonEvidence, ...] = ()
+
+
+@dataclass(frozen=True)
+class RolloutPolicy:
+    """Host-authorized interpretation of remaining rollout requirements."""
+
+    goal: Literal["next_dollar", "total_outcomes", "total_net", "minimum_cost"] = "next_dollar"
+    minimum_outcomes: int = 0
+    minimum_spend_usd: Decimal = Decimal(0)
+    maximum_placements: int | None = None
+    excluded_placements: tuple[Placement, ...] = ()
+    sources: tuple[SourceRef, ...] = ()
+    scope_minimums_usd: tuple[tuple[str, Decimal], ...] = ()
+
+
+@dataclass(frozen=True)
+class PlacementProjection:
+    placement: Placement
+    qualifying_outcomes: Fraction
+    secondary_numerator: Fraction | None
+    secondary_denominator: Fraction | None
+    net_value_usd: Fraction | None
+    method: str
+    sources: tuple[SourceRef, ...]
+
+
+@dataclass(frozen=True)
+class BookingAssessment:
+    option_id: str
+    price_usd: Decimal
+    projections: tuple[PlacementProjection, ...]
+    exclusion_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -59,6 +95,8 @@ class BindingConstraint:
     label: str
     placements: tuple[Placement, ...]
     sources: tuple[SourceRef, ...]
+    slack: Fraction | None = None
+    unit: str | None = None
 
 
 @dataclass(frozen=True)
@@ -69,6 +107,14 @@ class OptimizationResult:
     binding_constraints: tuple[BindingConstraint, ...] = ()
     exclusions: tuple[CandidateExclusion, ...] = ()
     diagnostics: tuple[str, ...] = ()
+    selections: tuple[tuple[str, int], ...] = ()
+    projections: tuple[PlacementProjection, ...] = ()
+    objective_value: Fraction | None = None
+    objective_unit: str | None = None
+    forecast_bounds: tuple[ForecastInput, ...] = ()
+    proof: str | None = None
+    constraint_slacks: tuple[BindingConstraint, ...] = ()
+    booking_assessments: tuple[BookingAssessment, ...] = ()
 
 
 class Optimizer(Protocol):
