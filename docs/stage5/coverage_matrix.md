@@ -1,0 +1,24 @@
+# Stage 5 Requirement-to-Implementation-to-Test Coverage Matrix
+
+The [correction record](phase_5_1_corrections.md) adds independent checks for the signed quote and deadline regressions, exact delivery binding, bounded video, bounding boxes and the comparability gate. The original live media summaries are historical evidence for the earlier client.
+
+| ID | Requirement | Implementation (`code/agent/...`) | Tests (`tests/...`) | Status / Evidence |
+| --- | --- | --- | --- | --- |
+| A | Stage 1–4 audit & interface preservation | `services.py`, `optimizer.py`, `rollout.py` | Existing 151 tests | Passed |
+| B | Official requirement & worked-example analysis | `docs/stage5/requirements.md` | — | Documented |
+| C | Reference repo & license audit | `docs/stage5/reference_audit.md` | — | Verified |
+| D | Secure local media retrieval & asset ID | `creative.py` (`_verify_local_asset`), `media.py` | `test_multimodal_inspect_caching_security_and_error_recovery` | Passed |
+| E | Advertisement copy analysis | `creative.py` (`analyze_copy`, `CopyAnalysis`) | `test_copy_analysis_and_injection_detection` | Passed |
+| F | Genuine vision-based image analysis | `multimodal.py` (`GeminiMultimodalClient`), `creative.py` (`LocalCreativeService.inspect`) | `test_multimodal_inspect_caching_security_and_error_recovery` + live `case_02` | Passed |
+| G | Genuine video analysis with original timestamps | `multimodal.py` (`_validate_timestamp`), `creative.py` (`LocalCreativeService.inspect`) | `test_multimodal_inspect_caching_security_and_error_recovery` + live `case_01` | Passed |
+| H | Deterministic video segment metrics | `creative.py` (`summarize_video_segments`, `PooledSegmentWindow`) | `test_video_segment_pooling_and_zero_vs_pending_vs_unavailable` | Passed |
+| I | Decision-aware multimodal tool selection | `creative.py` (`select_inspection_mode`, `InspectionDecision`) | `test_decision_aware_tool_selection` | Passed |
+| J | Creative variant & peer comparisons | `creative.py` (`LocalCreativeService.compare`) | `test_creative_compare_and_recommendations` | Passed |
+| K | Completed A/B comparison analysis | `experiments.py` (`LocalExperimentService.analyze`) | `test_experiment_analysis_feasibility_and_rollout_handoff` | Passed |
+| L | Statistical & causal limitations | `experiments.py` (`LocalExperimentService.analyze`), `creative.py` (`compare`) | `test_experiment_analysis_feasibility_and_rollout_handoff` | Passed |
+| M | Controlled future experiment design | `experiments.py` (`LocalExperimentService.propose`) | `test_experiment_analysis_feasibility_and_rollout_handoff` | Passed |
+| N | Exact experiment cost, budget & deadline feasibility | `experiments.py` (`evaluate_quote_feasibility`, `FeasibilityCheck`) | `test_experiment_analysis_feasibility_and_rollout_handoff` | Passed |
+| O | Evidence-grounded creative recommendations & briefs | `creative.py` (`recommend_creatives`, `CreativeRecommendation`, `CreativeBrief`) | `test_creative_compare_and_recommendations` | Passed |
+| R | Safe caching, token optimization, security & recovery | `multimodal.py` (`MediaObservationCache`, `AssetCacheKey`, `_SYSTEM_INSTRUCTION`) | `test_multimodal_inspect_caching_security_and_error_recovery` + live cache hit | Passed |
+| S | Provenance, component tests & live verification | `tests/test_stage5_components.py`, `analysis/outputs/stage5/live_multimodal_verification.json` | 6 Stage 5 component tests + live Gemini 3 Flash runs | Passed |
+| P–Q, T–U | Phase 5.2 integration, 37/500 validation, traces, usage | Deferred to Phase 5.2 | Deferred to Phase 5.2 | Pending Phase 5.2 |
