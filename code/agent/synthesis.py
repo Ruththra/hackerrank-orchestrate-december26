@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
 import re
+from string import ascii_lowercase
 
 from .decision import remaining_budget
 from .model_tools import PAIR, TAXONOMY, TEXT, array, object_schema
@@ -20,11 +21,33 @@ _RECORD_ID = re.compile(
     r"\b(?:ad|scope|delivery|arm|ab-test|ad-limit|outcome-report|secondary-report|video-segment-report|"
     r"case|campaign|cmp|req)_[0-9]+\b", re.I,
 )
-_NUMBER_WORD = re.compile(
-    r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
-    r"thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|"
-    r"forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion)\b", re.I,
-)
+_NUMBER_WORDS = (
+    "zero one two three four five six seven eight nine ten eleven twelve "
+    "thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty thirty "
+    "forty fifty sixty seventy eighty ninety hundred thousand million billion"
+).split()
+_NUMBER_WORD = re.compile(r"\b(?:" + "|".join(_NUMBER_WORDS) + r")\b", re.I)
+
+
+def _summary_pattern() -> str:
+    """Compile the number-word boundary without lookahead, which Fireworks may ignore."""
+    def word(suffixes: tuple[str, ...], root: bool = False) -> str:
+        initials = sorted({suffix[0] for suffix in suffixes if suffix})
+        other = "".join(letter for letter in ascii_lowercase if letter not in initials)
+        options = [f"[{other}{other.upper()}][A-Za-z]*"]
+        for letter in initials:
+            rest = tuple(suffix[1:] for suffix in suffixes if suffix.startswith(letter))
+            options.append(f"[{letter}{letter.upper()}]" + word(rest))
+        if not root and "" not in suffixes:
+            options.append("")
+        return "(?:" + "|".join(options) + ")"
+
+    allowed = word(tuple(_NUMBER_WORDS), root=True)
+    delimiter = "[^A-Za-z0-9_]"
+    return f"^{delimiter}*{allowed}(?:{delimiter}+{allowed})*{delimiter}*$"
+
+
+FIREWORKS_SUMMARY_PATTERN = _summary_pattern()
 
 
 class Resolution(StrEnum):
@@ -212,6 +235,49 @@ class Ledger:
             raise ValueError("fact needs a citation from its own placement or record")
         return VerifiedFact(label.replace("_", " "), value, unit, anchor)
 
+    def net_media_market_order(self, context: CaseContext) -> tuple[dict, ...]:
+        if not requests_net_media_market_order(context):
+            return ()
+        best = {}
+        complete_scopes = set()
+        for ref, preview in self.previews.items():
+            result = preview.result
+            if result.tool is not ToolName.METRICS:
+                continue
+            scope_id = result.arguments.get("scope_id")
+            if (scope_id and "ad_id" not in result.arguments and result.page
+                    and result.page.offset == 0 and result.page.next_offset is None):
+                complete_scopes.add(scope_id)
+            for index, row in enumerate(result.data.items):
+                place = Placement(row.scope_id, row.ad_id)
+                terms = self.constraints.get(place)
+                guard = self.guards.get(place)
+                metric = row.performance.metrics.get("net_per_media_dollar")
+                if (not terms or terms.eligibility != "eligible" or not guard
+                        or guard.secondary.meets_limit is not True or not metric or not metric.ratio
+                        or preview.data["items"][index]["metrics"]["net_per_media_dollar"]["status"] != "confirmed"):
+                    continue
+                key = (metric.ratio.exact, row.ad_id)
+                current = best.get(place.scope_id)
+                if current is None or key > current[0]:
+                    best[place.scope_id] = (key, {
+                        "scope_id": place.scope_id, "ad_id": place.ad_id, "market": terms.scope.region,
+                        "net_per_media_dollar": preview.data["items"][index]["metrics"]["net_per_media_dollar"]["value"],
+                        "fact_path": f"{ref}.items.{index}.metrics.net_per_media_dollar.value",
+                        "source_ids": self.row_sources[place],
+                    })
+        if len(best) < 2 or complete_scopes != {place.scope_id for place, terms in self.constraints.items()
+                                               if terms.eligibility == "eligible"}:
+            return ()
+        return tuple(entry for _, entry in sorted(best.values(), key=lambda item: item[0], reverse=True))
+
+
+def requests_net_media_market_order(context: CaseContext) -> bool:
+    question = context.request.question
+    return (context.request.objective == "net_value"
+            and bool(re.search(r"\bper\s+(?:media\s+)?dollar\b", question, re.I))
+            and bool(re.search(r"\border\s+in\s+which\s+to\s+(?:reserve|book)\b", question, re.I)))
+
 
 def _metric_sources(placement, validation) -> tuple[str, ...]:
     sources = {placement.ad_id, placement.scope_id}
@@ -308,15 +374,65 @@ def _answers(rows, requirements, ledger, context):
         paths = _string_array(row["fact_paths"], 10)
         if len(set(paths)) != len(paths):
             raise ValueError("duplicated fact path")
+        if status is Resolution.ANSWERED and topic == "sensitivity":
+            _check_tolerance(requirements[index - 1], paths, ledger, context)
         for path in paths:
             try:
                 ledger.fact(path, ids)
             except (KeyError, IndexError, ValueError):
-                raise ValueError("fact path does not select an authorized finite number") from None
-        answers.append(Answer(index, status, _prose(row["summary"], ids, context), ids, paths))
+                raise ValueError(f"answer {index} needs a verified fact path and a citation from its own row") from None
+        try:
+            summary = _prose(row["summary"], ids, context)
+        except ValueError as error:
+            raise ValueError(f"answer {index} summary: {error}") from None
+        answers.append(Answer(index, status, summary, ids, paths))
     if sorted(item.requirement for item in answers) != list(range(1, len(requirements) + 1)):
         raise ValueError("answer every interpreted requirement exactly once")
     return tuple(sorted(answers, key=lambda answer: answer.requirement))
+
+
+def _check_tolerance(requirement, paths, ledger, context) -> None:
+    if not re.search(r"\b(?:tolerat\w*|permissible|allowable)\b", requirement.question, re.I):
+        return
+    boundaries = {path for path in paths if path.endswith(".fixed_denominator_event_boundary")}
+    if not boundaries:
+        raise ValueError("an event tolerance answer needs the verified fixed denominator event boundary")
+    if context.request.objective != "max_confirmed_outcomes" or not re.search(
+        r"\b(?:most|highest|largest)\s+(?:eligible|confirmed|qualifying|net|fulfilled|credited)\b",
+        context.request.question, re.I,
+    ):
+        return
+    owned_scopes = {p.scope_id for p, terms in ledger.constraints.items() if terms.eligibility == "eligible"}
+    if len(owned_scopes) != 1:
+        return
+    scope_id, = owned_scopes
+    for path in boundaries:
+        match = re.fullmatch(r"(r[0-9]+)\.items\.([0-9]{1,3})\.fixed_denominator_event_boundary", path)
+        if not match:
+            raise ValueError("cite the event tolerance from eligible scope " + scope_id)
+        preview = ledger.previews.get(match[1])
+        rows = preview.data.get("items", []) if preview and preview.result.tool is ToolName.METRICS else []
+        if int(match[2]) >= len(rows) or rows[int(match[2])]["scope_id"] != scope_id:
+            raise ValueError("cite the event tolerance from eligible scope " + scope_id)
+    for ref, preview in ledger.previews.items():
+        result = preview.result
+        if (result.tool is not ToolName.METRICS or result.arguments.get("scope_id") != scope_id
+                or "ad_id" in result.arguments or result.page is None or result.page.offset
+                or result.page.next_offset is not None):
+            continue
+        confirmed = [
+            (position, row["metrics"]["max_confirmed_outcomes"]["value"])
+            for position, row in enumerate(preview.data["items"])
+            if row["metrics"]["max_confirmed_outcomes"]["status"] == "confirmed"
+            and (terms := ledger.constraints.get(Placement(scope_id, row["ad_id"]))) is not None
+            and terms.eligibility == "eligible"
+        ]
+        if confirmed:
+            highest = max(count for _, count in confirmed)
+            leaders = {f"{ref}.items.{position}.fixed_denominator_event_boundary"
+                       for position, count in confirmed if count == highest}
+            if not boundaries.intersection(leaders):
+                raise ValueError("use the tolerance boundary for the eligible cohort with most confirmed outcomes")
 
 
 def _placement(obj):
@@ -333,23 +449,27 @@ def _metrics(rows, ledger):
     return selected
 
 
+def exclusion_reasons(place, ledger) -> tuple[str, ...]:
+    guard = ledger.guards.get(place)
+    constraint = ledger.constraints.get(place)
+    evidence = {
+        "ineligible": constraint and constraint.eligibility == "ineligible",
+        "eligibility_unresolved": constraint and constraint.eligibility == "unresolved",
+        "zero_ceiling": constraint and constraint.local_ceiling_usd == 0,
+        "guardrail_failed": guard and guard.secondary.meets_limit is False,
+        "guardrail_unknown": guard and guard.secondary.meets_limit is None,
+        "minimum_outcomes_failed": guard and guard.minimum_outcomes and guard.minimum_outcomes.verdict == "FAIL",
+    }
+    return tuple(reason for reason, supported in evidence.items() if supported)
+
+
 def _exclusions(rows, ledger):
     exclusions = []
     for row in _list(rows):
         _object(row, EXCLUSION["required"])
         place = _placement(row["placement"])
-        guard = ledger.guards.get(place)
-        constraint = ledger.constraints.get(place)
-        evidence = {
-            "ineligible": constraint and constraint.eligibility == "ineligible",
-            "eligibility_unresolved": constraint and constraint.eligibility == "unresolved",
-            "zero_ceiling": constraint and constraint.local_ceiling_usd == 0,
-            "guardrail_failed": guard and guard.secondary.meets_limit is False,
-            "guardrail_unknown": guard and guard.secondary.meets_limit is None,
-            "minimum_outcomes_failed": guard and guard.minimum_outcomes and guard.minimum_outcomes.verdict == "FAIL",
-        }
         reason = _text(row["reason"], 50)
-        if not evidence.get(reason):
+        if reason not in exclusion_reasons(place, ledger):
             raise ValueError("candidate exclusion conflicts with retrieved evidence")
         exclusions.append((place, reason))
     if len(set(exclusions)) != len(exclusions):
@@ -480,6 +600,15 @@ def materialize(draft: Draft, ledger: Ledger, context: CaseContext) -> Decision:
                 if view and view.coverage:
                     cited.update(view.coverage.selected_report_ids)
     cited.update(item["ad_variant_id"] for item in draft.copy_recommendations)
+    market_order = ledger.net_media_market_order(context)
+    if market_order:
+        ranked = []
+        for entry in market_order:
+            cited.update(entry["source_ids"])
+            ranked.append(f"{entry['market'] or entry['scope_id']} {entry['ad_id']} "
+                          f"at ${entry['net_per_media_dollar']} net per media dollar")
+        summaries.append("Historical order across eligible markets by net contribution per media dollar is "
+                         + ", then ".join(ranked) + ".")
     refs = tuple(ledger.sources[key].evidence_entry() for key in sorted(cited & ledger.sources.keys()))
     budget = remaining_budget(context.budget_usd, ())
     summaries.append("Stage 3 leaves the remaining rollout budget unallocated pending budget optimization.")
